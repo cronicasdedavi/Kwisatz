@@ -25,6 +25,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="chat">Conversa</button>
     <button class="tab" data-tab="tasks">Tarefas</button>
+    <button class="tab" data-tab="memory">Memória</button>
     <button class="tab" data-tab="logs">Logs</button>
   </nav>
 
@@ -49,10 +50,27 @@
       <div id="tasks-list" class="cards"></div>
     </section>
 
+    <section id="tab-memory" class="panel">
+      <form id="memory-form" class="composer">
+        <select id="memory-kind">
+          <option value="semantic">Semântica</option>
+          <option value="episodic">Episódica</option>
+          <option value="operational">Operacional</option>
+          <option value="procedural">Procedural</option>
+        </select>
+        <input id="memory-content" type="text" placeholder="Fato ou preferência para o KWISATZ lembrar..." required />
+        <button type="submit">Salvar</button>
+      </form>
+      <div id="memories-list" class="cards"></div>
+    </section>
+
     <section id="tab-logs" class="panel">
       <div class="toolbar">
         <span>Últimas execuções registradas</span>
-        <button id="refresh-logs-btn" type="button">Atualizar</button>
+        <div class="actions">
+          <button id="export-btn" class="secondary" type="button">Exportar JSON</button>
+          <button id="refresh-logs-btn" type="button">Atualizar</button>
+        </div>
       </div>
       <div id="logs-list" class="cards"></div>
     </section>

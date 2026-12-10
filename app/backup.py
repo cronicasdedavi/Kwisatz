@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.models import Conversation, ExecutionLog, Message, Task
+from app.models import Conversation, ExecutionLog, Memory, Message, Task
 
 
 def _dt(val: datetime | None) -> str | None:
@@ -21,11 +21,12 @@ def _dt(val: datetime | None) -> str | None:
 def export_backup(db: Session, output_path: Path) -> dict:
     conversations = db.scalars(select(Conversation).order_by(Conversation.created_at)).all()
     messages = db.scalars(select(Message).order_by(Message.created_at)).all()
+    memories = db.scalars(select(Memory).order_by(Memory.created_at)).all()
     tasks = db.scalars(select(Task).order_by(Task.created_at)).all()
     logs = db.scalars(select(ExecutionLog).order_by(ExecutionLog.created_at)).all()
 
     payload = {
-        "schema_version": "0001_initial",
+        "schema_version": "0002_memories",
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "conversations": [
             {
@@ -46,6 +47,19 @@ def export_backup(db: Session, output_path: Path) -> dict:
                 "created_at": _dt(m.created_at),
             }
             for m in messages
+        ],
+        "memories": [
+            {
+                "id": m.id,
+                "kind": m.kind,
+                "content": m.content,
+                "tags_json": m.tags_json,
+                "source_conversation_id": m.source_conversation_id,
+                "importance": m.importance,
+                "created_at": _dt(m.created_at),
+                "updated_at": _dt(m.updated_at),
+            }
+            for m in memories
         ],
         "tasks": [
             {
@@ -94,6 +108,7 @@ def export_backup(db: Session, output_path: Path) -> dict:
         "path": str(output_path),
         "conversations": len(conversations),
         "messages": len(messages),
+        "memories": len(memories),
         "tasks": len(tasks),
         "execution_logs": len(logs),
     }

@@ -11,7 +11,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.models import Conversation, ExecutionLog, Message, Task
+from app.models import Conversation, ExecutionLog, Memory, Message, Task
 
 
 def _parse_dt(val: str | None) -> datetime | None:
@@ -24,6 +24,7 @@ def restore_backup(db: Session, input_path: Path) -> dict:
 
     # Clear in reverse dependency order before restoring snapshot
     db.execute(delete(ExecutionLog))
+    db.execute(delete(Memory))
     db.execute(delete(Message))
     db.execute(delete(Task))
     db.execute(delete(Conversation))
@@ -48,6 +49,20 @@ def restore_backup(db: Session, input_path: Path) -> dict:
                 content=m["content"],
                 model=m.get("model"),
                 created_at=_parse_dt(m.get("created_at")),
+            )
+        )
+
+    for mem in payload.get("memories", []):
+        db.add(
+            Memory(
+                id=mem["id"],
+                kind=mem.get("kind", "episodic"),
+                content=mem["content"],
+                tags_json=mem.get("tags_json") or [],
+                source_conversation_id=mem.get("source_conversation_id"),
+                importance=mem.get("importance", 0.5),
+                created_at=_parse_dt(mem.get("created_at")),
+                updated_at=_parse_dt(mem.get("updated_at")),
             )
         )
 
@@ -97,6 +112,7 @@ def restore_backup(db: Session, input_path: Path) -> dict:
         "restored_from": str(input_path),
         "conversations": len(payload.get("conversations", [])),
         "messages": len(payload.get("messages", [])),
+        "memories": len(payload.get("memories", [])),
         "tasks": len(payload.get("tasks", [])),
         "execution_logs": len(payload.get("execution_logs", [])),
     }
