@@ -15,9 +15,9 @@ KWISATZ é um agente de IA pessoal de longo prazo, com identidade, memória e pl
 
 ## Contexto do desenvolvedor
 
-- Desenvolvedor único, estudante, hardware modesto, às vezes só celular/navegador. [PREENCHER: SO, RAM]
-- Orçamento mensal de infraestrutura: [PREENCHER: ex. R$ 0 / até US$ 10]
-- Hospedagem alvo: [PREENCHER ou "propor a opção gratuita/barata mais adequada"]
+- Desenvolvedor único, estudante, hardware modesto, às vezes só celular/navegador. SO atual: Windows (desenvolvimento local).
+- Orçamento mensal de infraestrutura: R$ 0 (priorizar planos gratuitos: Neon PostgreSQL + Render/Koyeb/Fly.io, e SQLite local para testes rápidos).
+- Hospedagem alvo: Opção gratuita com HTTPS automático para acesso remoto via PWA (ex.: Render + Neon).
 - Prefira soluções gratuitas, open source e leves. Justifique qualquer custo recorrente.
 
 ## Decisões fechadas (não reabrir sem justificativa técnica concreta)

@@ -246,3 +246,6 @@ test-results/
 .env
 backups/
 
+
+*.db
+
