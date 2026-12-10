@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#111827" />
+  <title>KWISATZ</title>
+  <link rel="manifest" href="/static/manifest.webmanifest" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/icon.svg" alt="KWISATZ" width="28" height="28" />
+      <strong>KWISATZ</strong>
+      <span id="ws-status" class="badge muted">offline</span>
+    </div>
+    <form id="auth-form" class="auth-form">
+      <input id="token-input" type="password" placeholder="Token (KWISATZ_AUTH_TOKEN)" autocomplete="current-password" />
+      <button type="submit">Conectar</button>
+    </form>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="chat">Conversa</button>
+    <button class="tab" data-tab="tasks">Tarefas</button>
+    <button class="tab" data-tab="logs">Logs</button>
+  </nav>
+
+  <main class="container">
+    <section id="tab-chat" class="panel active">
+      <div class="toolbar">
+        <select id="conversation-select"></select>
+        <button id="new-conversation-btn" type="button">+ Nova conversa</button>
+      </div>
+      <div id="messages-list" class="messages"></div>
+      <form id="chat-form" class="composer">
+        <textarea id="chat-input" rows="2" placeholder="Escreva sua mensagem..." required></textarea>
+        <button type="submit">Enviar</button>
+      </form>
+    </section>
+
+    <section id="tab-tasks" class="panel">
+      <form id="task-form" class="composer">
+        <input id="task-topic" type="text" placeholder="Tema para pesquisar em segundo plano (ex.: Fotossíntese)" required />
+        <button type="submit">Criar tarefa</button>
+      </form>
+      <div id="tasks-list" class="cards"></div>
+    </section>
+
+    <section id="tab-logs" class="panel">
+      <div class="toolbar">
+        <span>Últimas execuções registradas</span>
+        <button id="refresh-logs-btn" type="button">Atualizar</button>
+      </div>
+      <div id="logs-list" class="cards"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

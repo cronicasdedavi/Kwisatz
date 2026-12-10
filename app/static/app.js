@@ -1,0 +1,249 @@
+const TOKEN_KEY = "kwisatz_token";
+let activeConversationId = null;
+let ws = null;
+
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (options.body && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  const resp = await fetch(path, { ...options, headers });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ detail: resp.statusText }));
+    throw new Error(err.detail || `HTTP ${resp.status}`);
+  }
+  return resp.json();
+}
+
+function escapeHtml(text) {
+  const div = document.createElement("div");
+  div.textContent = text ?? "";
+  return div.innerHTML;
+}
+
+async function loadConversations() {
+  const select = document.getElementById("conversation-select");
+  const list = await api("/api/v1/conversations");
+  if (list.length === 0) {
+    const created = await api("/api/v1/conversations", {
+      method: "POST",
+      body: JSON.stringify({ title: "Conversa inicial" }),
+    });
+    list.push(created);
+  }
+  if (!activeConversationId || !list.some((c) => c.id === activeConversationId)) {
+    activeConversationId = list[0].id;
+  }
+  select.innerHTML = list
+    .map((c) => `<option value="${c.id}" ${c.id === activeConversationId ? "selected" : ""}>${escapeHtml(c.title)}</option>`)
+    .join("");
+  await loadMessages();
+}
+
+async function loadMessages() {
+  if (!activeConversationId) return;
+  const box = document.getElementById("messages-list");
+  const msgs = await api(`/api/v1/conversations/${activeConversationId}/messages`);
+  box.innerHTML = msgs
+    .map(
+      (m) => `
+      <div class="msg ${m.role}">
+        <div>${escapeHtml(m.content)}</div>
+        <div class="meta">${escapeHtml(m.role)}${m.model ? " · " + escapeHtml(m.model) : ""}</div>
+      </div>`
+    )
+    .join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+async function loadTasks() {
+  const box = document.getElementById("tasks-list");
+  const tasks = await api("/api/v1/tasks");
+  if (tasks.length === 0) {
+    box.innerHTML = `<div class="card small">Nenhuma tarefa criada ainda.</div>`;
+    return;
+  }
+  box.innerHTML = tasks
+    .map((t) => {
+      const canPause = t.status === "queued" || t.status === "running";
+      const canResume = t.status === "paused" || t.status === "waiting_approval";
+      const canCancel = t.status !== "completed" && t.status !== "cancelled";
+      const summary = t.result_json?.summary || "";
+      const source = t.result_json?.source_url || "";
+      return `
+      <div class="card">
+        <div class="card-head">
+          <strong>${escapeHtml(t.title)}</strong>
+          <span class="badge">${escapeHtml(t.status)}</span>
+        </div>
+        <div class="small">Tipo: ${escapeHtml(t.type)} · Tentativas: ${t.attempts}/${t.max_attempts}</div>
+        ${summary ? `<div>${escapeHtml(summary)}</div>` : ""}
+        ${source ? `<div class="small">Fonte: ${escapeHtml(source)}</div>` : ""}
+        ${t.error ? `<div class="small badge err">Erro: ${escapeHtml(t.error)}</div>` : ""}
+        <div class="actions">
+          ${canPause ? `<button class="secondary" onclick="taskAction('${t.id}','pause')">Pausar</button>` : ""}
+          ${canResume ? `<button onclick="taskAction('${t.id}','resume')">Retomar</button>` : ""}
+          ${canCancel ? `<button class="danger" onclick="taskAction('${t.id}','cancel')">Cancelar</button>` : ""}
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function loadLogs() {
+  const box = document.getElementById("logs-list");
+  const logs = await api("/api/v1/logs?limit=50");
+  if (logs.length === 0) {
+    box.innerHTML = `<div class="card small">Nenhum log registrado ainda.</div>`;
+    return;
+  }
+  box.innerHTML = logs
+    .map(
+      (l) => `
+      <div class="card">
+        <div class="card-head">
+          <strong>${escapeHtml(l.action)}</strong>
+          <span class="badge ${l.status === "completed" ? "ok" : l.status === "failed" ? "err" : "warn"}">${escapeHtml(l.status)}</span>
+        </div>
+        <div class="small">
+          ID: ${escapeHtml(l.id)} · Modelo: ${escapeHtml(l.model || "-")} ·
+          Duração: ${l.duration_ms}ms · Custo: ${l.cost_usd ?? "-"} ·
+          Tentativas: ${l.attempts} · Verificado: ${l.verified ? "sim" : "não"}
+        </div>
+        ${l.error ? `<div class="small">Erro: ${escapeHtml(l.error)}</div>` : ""}
+      </div>`
+    )
+    .join("");
+}
+
+window.taskAction = async (id, action) => {
+  try {
+    await api(`/api/v1/tasks/${id}/${action}`, { method: "POST" });
+    await refreshAll();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
+async function refreshAll() {
+  if (!getToken()) return;
+  try {
+    await Promise.all([loadConversations(), loadTasks(), loadLogs()]);
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function connectWs() {
+  if (ws) ws.close();
+  const token = getToken();
+  const statusEl = document.getElementById("ws-status");
+  if (!token) {
+    statusEl.textContent = "sem token";
+    return;
+  }
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws/v1/events?token=${encodeURIComponent(token)}`);
+  ws.onopen = () => {
+    statusEl.textContent = "conectado";
+    statusEl.className = "badge ok";
+  };
+  ws.onmessage = () => {
+    loadTasks().catch(() => {});
+    loadLogs().catch(() => {});
+  };
+  ws.onclose = () => {
+    statusEl.textContent = "desconectado";
+    statusEl.className = "badge warn";
+  };
+}
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+  });
+});
+
+document.getElementById("token-input").value = getToken();
+document.getElementById("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  localStorage.setItem(TOKEN_KEY, document.getElementById("token-input").value.trim());
+  connectWs();
+  await refreshAll();
+});
+
+document.getElementById("conversation-select").addEventListener("change", async (e) => {
+  activeConversationId = e.target.value;
+  await loadMessages();
+});
+
+document.getElementById("new-conversation-btn").addEventListener("click", async () => {
+  const title = prompt("Título da conversa:", "Nova conversa");
+  if (!title) return;
+  const created = await api("/api/v1/conversations", {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+  activeConversationId = created.id;
+  await loadConversations();
+});
+
+document.getElementById("chat-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("chat-input");
+  const content = input.value.trim();
+  if (!content || !activeConversationId) return;
+  input.value = "";
+  try {
+    await api(`/api/v1/conversations/${activeConversationId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    });
+    await loadMessages();
+    await loadLogs();
+  } catch (err) {
+    alert(`Erro no chat: ${err.message}`);
+  }
+});
+
+document.getElementById("task-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("task-topic");
+  const topic = input.value.trim();
+  if (!topic) return;
+  input.value = "";
+  try {
+    await api("/api/v1/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "research_topic",
+        title: `Pesquisar: ${topic}`,
+        payload: { topic },
+      }),
+    });
+    await loadTasks();
+    await loadLogs();
+  } catch (err) {
+    alert(`Erro ao criar tarefa: ${err.message}`);
+  }
+});
+
+document.getElementById("refresh-logs-btn").addEventListener("click", () => loadLogs());
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/static/sw.js").catch(() => {});
+}
+
+if (getToken()) {
+  connectWs();
+  refreshAll();
+}

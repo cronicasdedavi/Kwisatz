@@ -242,3 +242,7 @@ test-results/
 # Arquivos de ambiente e segredos
 .env.*
 !.env.example
+.venv/
+.env
+backups/
+
