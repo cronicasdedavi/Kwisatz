@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
@@ -13,12 +13,15 @@ from sqlalchemy.orm import Session
 from app.adapters.llm import ModelAdapterError, get_model_adapter
 from app.auth import require_auth, verify_ws_token
 from app.db import SessionLocal, get_db
-from app.models import Conversation, ExecutionLog, Message, Task, utcnow
+from app.memory import format_memories_for_prompt, retrieve_relevant_memories, save_memory
+from app.models import Conversation, ExecutionLog, Memory, Message, Task, utcnow
 from app.schemas import (
     ChatExchangeOut,
     ConversationCreate,
     ConversationOut,
     ExecutionLogOut,
+    MemoryCreate,
+    MemoryOut,
     MessageCreate,
     MessageOut,
     TaskCreate,
@@ -92,20 +95,60 @@ async def send_message(
     db.commit()
     db.refresh(user_msg)
 
+    if body.content.strip().lower().startswith("/lembrar "):
+        fact = body.content.strip()[9:].strip()
+        if fact:
+            mem = save_memory(
+                db,
+                content=fact,
+                kind="semantic",
+                source_conversation_id=conversation_id,
+                importance=0.85,
+            )
+            assistant_msg = Message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=f"Memória salva (id={mem.id[:8]}): {mem.content}",
+                model="kwisatz-memory",
+            )
+            db.add(assistant_msg)
+            db.add(
+                ExecutionLog(
+                    conversation_id=conversation_id,
+                    action="memory_save",
+                    model="kwisatz-memory",
+                    duration_ms=0,
+                    status="completed",
+                    attempts=1,
+                    verified=True,
+                    details_json={"memory_id": mem.id},
+                )
+            )
+            db.commit()
+            db.refresh(assistant_msg)
+            return ChatExchangeOut(
+                user_message=MessageOut.model_validate(user_msg),
+                assistant_message=MessageOut.model_validate(assistant_msg),
+            )
+
+    memories = retrieve_relevant_memories(db, body.content, limit=5)
+    memory_block = format_memories_for_prompt(memories)
+
     history = db.scalars(
         select(Message)
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.created_at.asc())
     ).all()
+    system_prompt = (
+        "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
+        "Responda de forma clara, honesta e objetiva. "
+        "Nunca invente fatos, execuções ou fontes."
+    )
+    if memory_block:
+        system_prompt = f"{system_prompt}\n\n{memory_block}"
+
     prompt_messages = [
-        {
-            "role": "system",
-            "content": (
-                "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
-                "Responda de forma clara, honesta e objetiva. "
-                "Nunca invente fatos, execuções ou fontes."
-            ),
-        },
+        {"role": "system", "content": system_prompt},
         *[{"role": m.role, "content": m.content} for m in history],
     ]
 
@@ -144,9 +187,13 @@ async def send_message(
             duration_ms=llm_resp.duration_ms,
             cost_usd=llm_resp.cost_usd,
             status="completed",
-            attempts=1,
+            attempts=llm_resp.attempts,
             verified=bool(llm_resp.content.strip()),
-            details_json={"usage": llm_resp.usage} if llm_resp.usage else None,
+            details_json={
+                "usage": llm_resp.usage,
+                "fallback_used": llm_resp.fallback_used,
+                "memories_used": len(memories),
+            },
         )
     )
     db.commit()
@@ -257,6 +304,54 @@ def list_logs(limit: int = 100, db: Session = Depends(get_db)) -> list[Execution
     return list(
         db.scalars(select(ExecutionLog).order_by(ExecutionLog.created_at.desc()).limit(safe_limit)).all()
     )
+
+
+@app.get("/api/v1/memories", response_model=list[MemoryOut], dependencies=[Depends(require_auth)])
+def list_memories(q: str | None = None, db: Session = Depends(get_db)) -> list[Memory]:
+    if q and q.strip():
+        return retrieve_relevant_memories(db, q.strip(), limit=50)
+    return list(db.scalars(select(Memory).order_by(Memory.updated_at.desc()).limit(100)).all())
+
+
+@app.post(
+    "/api/v1/memories",
+    response_model=MemoryOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_auth)],
+)
+def create_memory(body: MemoryCreate, db: Session = Depends(get_db)) -> Memory:
+    return save_memory(
+        db,
+        content=body.content,
+        kind=body.kind,
+        tags=body.tags,
+        importance=body.importance,
+    )
+
+
+@app.delete(
+    "/api/v1/memories/{memory_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_auth)],
+)
+def delete_memory(memory_id: str, db: Session = Depends(get_db)) -> Response:
+    mem = db.get(Memory, memory_id)
+    if not mem:
+        raise HTTPException(status_code=404, detail="Memória não encontrada.")
+    db.delete(mem)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/api/v1/export", dependencies=[Depends(require_auth)])
+def export_all_data(db: Session = Depends(get_db)) -> dict:
+    return {
+        "conversations": [ConversationOut.model_validate(c).model_dump(mode="json") for c in db.scalars(select(Conversation)).all()],
+        "messages": [MessageOut.model_validate(m).model_dump(mode="json") for m in db.scalars(select(Message)).all()],
+        "memories": [MemoryOut.model_validate(m).model_dump(mode="json") for m in db.scalars(select(Memory)).all()],
+        "tasks": [TaskOut.model_validate(t).model_dump(mode="json") for t in db.scalars(select(Task)).all()],
+        "execution_logs": [ExecutionLogOut.model_validate(l).model_dump(mode="json") for l in db.scalars(select(ExecutionLog)).all()],
+    }
 
 
 @app.websocket("/ws/v1/events")

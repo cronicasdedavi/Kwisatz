@@ -122,6 +122,37 @@ async function loadLogs() {
     .join("");
 }
 
+async function loadMemories() {
+  const box = document.getElementById("memories-list");
+  const memories = await api("/api/v1/memories");
+  if (memories.length === 0) {
+    box.innerHTML = `<div class="card small">Nenhuma memória salva ainda. Use esta aba ou digite /lembrar no chat.</div>`;
+    return;
+  }
+  box.innerHTML = memories
+    .map(
+      (m) => `
+      <div class="card">
+        <div class="card-head">
+          <span class="badge">${escapeHtml(m.kind)}</span>
+          <button class="danger" onclick="removeMemory('${m.id}')">Excluir</button>
+        </div>
+        <div>${escapeHtml(m.content)}</div>
+        <div class="small">Importância: ${m.importance}</div>
+      </div>`
+    )
+    .join("");
+}
+
+window.removeMemory = async (id) => {
+  try {
+    await api(`/api/v1/memories/${id}`, { method: "DELETE" });
+    await loadMemories();
+  } catch (err) {
+    alert(err.message);
+  }
+};
+
 window.taskAction = async (id, action) => {
   try {
     await api(`/api/v1/tasks/${id}/${action}`, { method: "POST" });
@@ -134,7 +165,7 @@ window.taskAction = async (id, action) => {
 async function refreshAll() {
   if (!getToken()) return;
   try {
-    await Promise.all([loadConversations(), loadTasks(), loadLogs()]);
+    await Promise.all([loadConversations(), loadTasks(), loadMemories(), loadLogs()]);
   } catch (err) {
     console.error(err);
   }
@@ -234,6 +265,39 @@ document.getElementById("task-form").addEventListener("submit", async (e) => {
     await loadLogs();
   } catch (err) {
     alert(`Erro ao criar tarefa: ${err.message}`);
+  }
+});
+
+document.getElementById("memory-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const kind = document.getElementById("memory-kind").value;
+  const input = document.getElementById("memory-content");
+  const content = input.value.trim();
+  if (!content) return;
+  input.value = "";
+  try {
+    await api("/api/v1/memories", {
+      method: "POST",
+      body: JSON.stringify({ kind, content, importance: 0.8 }),
+    });
+    await loadMemories();
+  } catch (err) {
+    alert(`Erro ao salvar memória: ${err.message}`);
+  }
+});
+
+document.getElementById("export-btn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/v1/export");
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `kwisatz-export-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    alert(`Erro ao exportar: ${err.message}`);
   }
 });
 

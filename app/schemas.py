@@ -79,3 +79,22 @@ class ExecutionLogOut(BaseModel):
     verified: bool
     details_json: dict[str, Any] | None
     created_at: datetime
+
+
+class MemoryCreate(BaseModel):
+    kind: str = Field(default="episodic", max_length=32)
+    content: str = Field(min_length=1, max_length=8000)
+    tags: list[str] = Field(default_factory=list)
+    importance: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class MemoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    kind: str
+    content: str
+    tags_json: list[str]
+    source_conversation_id: str | None
+    importance: float
+    created_at: datetime
+    updated_at: datetime

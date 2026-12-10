@@ -1,4 +1,4 @@
-"""Provider-agnostic LLM adapter (OpenAI / OmniRoute compatible)."""
+"""Provider-agnostic LLM adapter and Model Router with safe fallback."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ class LLMResponse:
     duration_ms: int
     cost_usd: float | None = None
     usage: dict | None = None
+    attempts: int = 1
+    fallback_used: bool = False
 
 
 class ModelAdapterError(RuntimeError):
@@ -31,11 +33,11 @@ class ModelAdapter(Protocol):
 class OpenAICompatibleAdapter:
     """Adapter for OpenAI-compatible and OmniRoute `/chat/completions` endpoints."""
 
-    def __init__(self, settings: Settings) -> None:
-        self._base_url = settings.llm_base_url.rstrip("/")
-        self._api_key = settings.llm_api_key
-        self._default_model = settings.llm_model
-        self._timeout = settings.llm_timeout_seconds
+    def __init__(self, base_url: str, api_key: str, default_model: str, timeout: float) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._default_model = default_model
+        self._timeout = timeout
 
     async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
         if not self._base_url:
@@ -59,19 +61,19 @@ class OpenAICompatibleAdapter:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 resp = await client.post(url, json=payload, headers=headers)
         except httpx.HTTPError as exc:
-            raise ModelAdapterError(f"Falha de rede ao chamar modelo: {exc}") from exc
+            raise ModelAdapterError(f"Falha de rede ao chamar modelo '{chosen_model}': {exc}") from exc
 
         duration_ms = int((time.perf_counter() - started) * 1000)
 
         if resp.status_code >= 400:
             raise ModelAdapterError(
-                f"Provedor retornou HTTP {resp.status_code}: {resp.text[:300]}"
+                f"Provedor ({chosen_model}) retornou HTTP {resp.status_code}: {resp.text[:300]}"
             )
 
         data = resp.json()
         choices = data.get("choices") or []
         if not choices or not choices[0].get("message", {}).get("content"):
-            raise ModelAdapterError("Resposta do modelo sem conteúdo válido.")
+            raise ModelAdapterError(f"Resposta do modelo '{chosen_model}' sem conteúdo válido.")
 
         usage = data.get("usage")
         cost_usd = None
@@ -87,8 +89,57 @@ class OpenAICompatibleAdapter:
         )
 
 
+class ModelRouter:
+    """Routes chat requests to primary adapter and falls back safely on errors."""
+
+    def __init__(self, routes: list[tuple[ModelAdapter, str]]) -> None:
+        self._routes = routes
+
+    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+        errors: list[str] = []
+        candidates = list(self._routes)
+        if model:
+            candidates = [(candidates[0][0], model), *candidates]
+
+        for idx, (adapter, candidate_model) in enumerate(candidates, start=1):
+            try:
+                resp = await adapter.chat(messages, model=candidate_model)
+                return LLMResponse(
+                    content=resp.content,
+                    model=resp.model,
+                    duration_ms=resp.duration_ms,
+                    cost_usd=resp.cost_usd,
+                    usage=resp.usage,
+                    attempts=idx,
+                    fallback_used=idx > 1,
+                )
+            except ModelAdapterError as exc:
+                errors.append(str(exc))
+
+        raise ModelAdapterError(" | ".join(errors) or "Nenhum modelo disponível.")
+
+
 def get_model_adapter(settings: Settings | None = None) -> ModelAdapter:
     cfg = settings or get_settings()
-    if cfg.llm_provider in ("openai", "openai_compatible", "omniroute"):
-        return OpenAICompatibleAdapter(cfg)
-    raise ModelAdapterError(f"LLM_PROVIDER desconhecido: {cfg.llm_provider}")
+    if cfg.llm_provider not in ("openai", "openai_compatible", "omniroute"):
+        raise ModelAdapterError(f"LLM_PROVIDER desconhecido: {cfg.llm_provider}")
+
+    primary = OpenAICompatibleAdapter(
+        base_url=cfg.llm_base_url,
+        api_key=cfg.llm_api_key,
+        default_model=cfg.llm_model,
+        timeout=cfg.llm_timeout_seconds,
+    )
+    routes: list[tuple[ModelAdapter, str]] = [(primary, cfg.llm_model)]
+
+    if cfg.llm_fallback_models:
+        fb_adapter = OpenAICompatibleAdapter(
+            base_url=cfg.llm_fallback_base_url or cfg.llm_base_url,
+            api_key=cfg.llm_fallback_api_key or cfg.llm_api_key,
+            default_model=cfg.llm_fallback_models[0],
+            timeout=cfg.llm_timeout_seconds,
+        )
+        for fb_model in cfg.llm_fallback_models:
+            routes.append((fb_adapter, fb_model))
+
+    return ModelRouter(routes)

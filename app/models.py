@@ -105,3 +105,23 @@ class ExecutionLog(Base):
     verified: Mapped[bool] = mapped_column(Boolean, default=False)
     details_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+MEMORY_KINDS = ("operational", "episodic", "semantic", "procedural")
+
+
+class Memory(Base):
+    __tablename__ = "memories"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(32), default="episodic", index=True)
+    content: Mapped[str] = mapped_column(Text)
+    tags_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source_conversation_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("conversations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    importance: Mapped[float] = mapped_column(Float, default=0.5)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
