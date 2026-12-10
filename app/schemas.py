@@ -1,0 +1,81 @@
+"""Pydantic schemas for KWISATZ HTTP API."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ConversationCreate(BaseModel):
+    title: str = Field(default="Nova conversa", min_length=1, max_length=200)
+
+
+class ConversationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class MessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=32000)
+    model: str | None = Field(default=None, max_length=120)
+
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    conversation_id: str
+    role: str
+    content: str
+    model: str | None
+    created_at: datetime
+
+
+class ChatExchangeOut(BaseModel):
+    user_message: MessageOut
+    assistant_message: MessageOut
+
+
+class TaskCreate(BaseModel):
+    type: str = Field(default="research_topic", max_length=64)
+    title: str = Field(min_length=1, max_length=240)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class TaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    type: str
+    title: str
+    payload_json: dict[str, Any]
+    status: str
+    result_json: dict[str, Any] | None
+    error: str | None
+    idempotency_key: str | None
+    attempts: int
+    max_attempts: int
+    created_at: datetime
+    updated_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class ExecutionLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    task_id: str | None
+    conversation_id: str | None
+    action: str
+    model: str | None
+    duration_ms: int
+    cost_usd: float | None
+    status: str
+    error: str | None
+    attempts: int
+    verified: bool
+    details_json: dict[str, Any] | None
+    created_at: datetime
