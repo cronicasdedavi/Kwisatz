@@ -16,7 +16,8 @@ async function api(path, options = {}) {
   const resp = await fetch(path, { ...options, headers });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-    throw new Error(err.detail || `HTTP ${resp.status}`);
+    const detail = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail);
+    throw new Error(detail || `HTTP ${resp.status}`);
   }
   return resp.status === 204 ? null : resp.json();
 }
@@ -212,6 +213,12 @@ document.getElementById("token-input").value = getToken();
 document.getElementById("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   localStorage.setItem(TOKEN_KEY, document.getElementById("token-input").value.trim());
+  try {
+    await api("/api/v1/conversations");
+  } catch (err) {
+    alert(`Não conectou: ${err.message}`);
+    return;
+  }
   connectWs();
   await refreshAll();
 });
@@ -230,6 +237,17 @@ document.getElementById("new-conversation-btn").addEventListener("click", async 
   });
   activeConversationId = created.id;
   await loadConversations();
+});
+
+document.getElementById("delete-conversation-btn").addEventListener("click", async () => {
+  if (!activeConversationId || !confirm("Excluir esta conversa e suas mensagens?")) return;
+  try {
+    await api(`/api/v1/conversations/${activeConversationId}`, { method: "DELETE" });
+    activeConversationId = null;
+    await refreshAll();
+  } catch (err) {
+    alert(`Erro ao excluir: ${err.message}`);
+  }
 });
 
 document.getElementById("chat-form").addEventListener("submit", async (e) => {

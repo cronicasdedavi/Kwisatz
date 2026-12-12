@@ -41,10 +41,19 @@ def claim_next_task(db: Session) -> Task | None:
 
 async def fetch_wikipedia_summary(topic: str) -> dict:
     """Fetch a lightweight factual summary from Wikipedia REST API."""
-    encoded = quote(topic.strip().replace(" ", "_"), safe="")
     headers = {"User-Agent": "KWISATZ/0.1 (personal-ai-agent)"}
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for lang in ("pt", "en"):
+            # busca primeiro: o tema digitado raramente é o título exato do artigo
+            search = await client.get(
+                f"https://{lang}.wikipedia.org/w/api.php",
+                params={"action": "query", "list": "search", "srsearch": topic, "srlimit": 1, "format": "json"},
+                headers=headers,
+            )
+            hits = search.json().get("query", {}).get("search", []) if search.status_code == 200 else []
+            if not hits:
+                continue
+            encoded = quote(hits[0]["title"].replace(" ", "_"), safe="")
             url = f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded}"
             resp = await client.get(url, headers=headers)
             if resp.status_code == 200:

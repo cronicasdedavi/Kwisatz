@@ -1,0 +1,23 @@
+name: testes
+on: [push]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: iniciar.bat sobe o servidor
+        shell: bash
+        run: |
+          cmd //c iniciar.bat < /dev/null > inicio.log 2>&1 &
+          ok=1
+          curl -sf --retry 60 --retry-delay 5 --retry-all-errors http://localhost:8000/health || ok=0
+          cat inicio.log
+          test $ok = 1

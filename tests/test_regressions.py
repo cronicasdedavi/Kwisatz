@@ -6,7 +6,8 @@ import asyncio
 import httpx
 import pytest
 
-from app.adapters.llm import ModelAdapterError, OpenAICompatibleAdapter
+from app.adapters.llm import LLMResponse, ModelAdapterError, OpenAICompatibleAdapter
+import app.main as main_module
 import app.worker as worker_module
 
 
@@ -58,3 +59,38 @@ def test_start_env_is_local_and_ollama_ready():
     text = start.env_text("tok", "qwen2.5:3b")
     assert "DATABASE_URL=sqlite:///kwisatz.db" in text
     assert "LLM_API_KEY=ollama" in text and "LLM_MODEL=qwen2.5:3b" in text
+
+
+def test_title_history_limit_and_delete(client, auth_headers, monkeypatch: pytest.MonkeyPatch):
+    sent: list = []
+
+    class Adapter:
+        async def chat(self, messages, model=None):
+            sent[:] = messages
+            return LLMResponse(content="ok", model="m", duration_ms=1)
+
+    monkeypatch.setattr(main_module, "get_model_adapter", lambda: Adapter())
+    cid = client.post("/api/v1/conversations", json={}, headers=auth_headers).json()["id"]
+    url = f"/api/v1/conversations/{cid}"
+    for i in range(15):
+        client.post(f"{url}/messages", json={"content": f"pergunta {i}"}, headers=auth_headers)
+
+    assert client.get("/api/v1/conversations", headers=auth_headers).json()[0]["title"] == "pergunta 0"
+    assert len(sent) == main_module.HISTORY_LIMIT + 1  # + system
+    assert sent[-1]["content"] == "pergunta 14"
+
+    assert client.delete(url, headers=auth_headers).status_code == 204
+    assert client.get(f"{url}/messages", headers=auth_headers).status_code == 404
+
+
+def test_wikipedia_searches_before_summary(monkeypatch: pytest.MonkeyPatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/w/api.php":
+            return httpx.Response(200, json={"query": {"search": [{"title": "TCP/IP"}]}})
+        assert request.url.raw_path.endswith(b"/summary/TCP%2FIP")
+        return httpx.Response(200, json={"title": "TCP/IP", "extract": "Protocolos."})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_kw: real(transport=httpx.MockTransport(handler)))
+    result = asyncio.run(worker_module.fetch_wikipedia_summary("como funciona o tcp ip"))
+    assert result["extract"] == "Protocolos."

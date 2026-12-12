@@ -29,6 +29,8 @@ from app.schemas import (
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# shortcut: corte por nº de mensagens; trocar por contagem de tokens se o contexto ainda estourar.
+HISTORY_LIMIT = 20
 
 app = FastAPI(title="KWISATZ Core", version="0.1.0")
 
@@ -55,6 +57,20 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
     db.commit()
     db.refresh(conv)
     return conv
+
+
+@app.delete(
+    "/api/v1/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_auth)],
+)
+def delete_conversation(conversation_id: str, db: Session = Depends(get_db)) -> Response:
+    conv = db.get(Conversation, conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada.")
+    db.delete(conv)  # memórias e logs ficam, só perdem o vínculo
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get(
@@ -88,6 +104,9 @@ async def send_message(
     conv = db.get(Conversation, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
+
+    if conv.title in ("Nova conversa", "Conversa inicial") and not body.content.startswith("/"):
+        conv.title = " ".join(body.content.split())[:60] or conv.title
 
     user_msg = Message(conversation_id=conversation_id, role="user", content=body.content)
     db.add(user_msg)
@@ -137,8 +156,9 @@ async def send_message(
     history = db.scalars(
         select(Message)
         .where(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at.asc())
-    ).all()
+        .order_by(Message.created_at.desc())
+        .limit(HISTORY_LIMIT)
+    ).all()[::-1]
     system_prompt = (
         "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
         "Responda de forma clara, honesta e objetiva. "
