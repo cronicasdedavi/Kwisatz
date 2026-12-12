@@ -70,9 +70,12 @@ class OpenAICompatibleAdapter:
                 f"Provedor ({chosen_model}) retornou HTTP {resp.status_code}: {resp.text[:300]}"
             )
 
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices or not choices[0].get("message", {}).get("content"):
+        try:
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            content = None
+        if not content:
             raise ModelAdapterError(f"Resposta do modelo '{chosen_model}' sem conteúdo válido.")
 
         usage = data.get("usage")
@@ -81,7 +84,7 @@ class OpenAICompatibleAdapter:
             cost_usd = float(usage["cost"])
 
         return LLMResponse(
-            content=choices[0]["message"]["content"],
+            content=content,
             model=data.get("model") or chosen_model,
             duration_ms=duration_ms,
             cost_usd=cost_usd,

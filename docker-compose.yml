@@ -23,6 +23,8 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-kwisatz}:${POSTGRES_PASSWORD:-kwisatz}@db:5432/${POSTGRES_DB:-kwisatz}
     ports:
       - "8000:8000"
+    volumes:
+      - ./backups:/app/backups
     depends_on:
       db:
         condition: service_healthy

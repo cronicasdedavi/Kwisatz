@@ -18,7 +18,7 @@ async function api(path, options = {}) {
     const err = await resp.json().catch(() => ({ detail: resp.statusText }));
     throw new Error(err.detail || `HTTP ${resp.status}`);
   }
-  return resp.json();
+  return resp.status === 204 ? null : resp.json();
 }
 
 function escapeHtml(text) {
@@ -304,7 +304,7 @@ document.getElementById("export-btn").addEventListener("click", async () => {
 document.getElementById("refresh-logs-btn").addEventListener("click", () => loadLogs());
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/static/sw.js").catch(() => {});
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
 if (getToken()) {

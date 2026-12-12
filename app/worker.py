@@ -41,7 +41,7 @@ def claim_next_task(db: Session) -> Task | None:
 
 async def fetch_wikipedia_summary(topic: str) -> dict:
     """Fetch a lightweight factual summary from Wikipedia REST API."""
-    encoded = quote(topic.strip().replace(" ", "_"))
+    encoded = quote(topic.strip().replace(" ", "_"), safe="")
     headers = {"User-Agent": "KWISATZ/0.1 (personal-ai-agent)"}
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for lang in ("pt", "en"):
@@ -168,6 +168,8 @@ async def execute_task(db: Session, task: Task) -> None:
         )
         db.commit()
     except Exception as exc:
+        if _is_interrupted(db, task.id):  # não desfazer pausa/cancelamento
+            return
         duration_ms = int((time.perf_counter() - started) * 1000)
         task.error = str(exc)
         task.status = "queued" if task.attempts < task.max_attempts else "failed"

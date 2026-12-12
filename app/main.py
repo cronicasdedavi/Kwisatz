@@ -229,6 +229,7 @@ def create_task(body: TaskCreate, db: Session = Depends(get_db)) -> Task:
         idempotency_key=body.idempotency_key,
     )
     db.add(task)
+    db.flush()  # gera task.id antes de o log referenciá-lo
     db.add(
         ExecutionLog(
             task_id=task.id,
@@ -373,6 +374,12 @@ async def events_ws(websocket: WebSocket, authorized: bool = Depends(verify_ws_t
             await asyncio.sleep(2.0)
     except WebSocketDisconnect:
         return
+
+
+@app.get("/sw.js")
+def serve_sw() -> FileResponse:
+    # precisa ser servido na raiz para o service worker controlar "/"
+    return FileResponse(STATIC_DIR / "sw.js", media_type="text/javascript")
 
 
 @app.get("/")
