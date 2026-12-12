@@ -12,6 +12,15 @@ Núcleo **FastAPI + PostgreSQL + Worker separado + PWA instalável**, independen
 Os dados ficam em `kwisatz.db` e a configuração em `.env`. Para trocar de modelo, edite `LLM_MODEL` no `.env` e reinicie.
 Achou um erro? Copie o texto da janela preta e anote o que você fez antes dele aparecer.
 
+## Usar no celular (Android, mesmo Wi-Fi)
+
+1. No PC, abra `iniciar-celular.bat`. Se o Windows perguntar, permita o acesso apenas em **redes privadas**.
+2. No Chrome do celular, digite o endereço `http://...:8000` mostrado na janela e o token (fica salvo).
+3. Opcional: menu do Chrome > **Adicionar à tela inicial**.
+
+O PC precisa ficar ligado. A conexão é HTTP sem criptografia: não use em Wi-Fi público nem abra a porta no roteador.
+Se não conectar, confira se a rede do Windows está como "Privada".
+
 ## Com Docker (PostgreSQL)
 
 ```bash

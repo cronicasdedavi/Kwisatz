@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import urllib.request
@@ -41,6 +42,25 @@ def env_text(token: str, model: str) -> str:
     )
 
 
+def lan_ip() -> str:
+    """IP deste PC na rede local (o connect em UDP não envia nada)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("192.0.2.1", 80))
+            return sock.getsockname()[0]
+        except OSError:
+            return "IP-DO-PC (veja com ipconfig)"
+
+
+def bind_host(celular: bool, token: str) -> str:
+    """Só abre para a rede com um token que não seja fraco nem o de exemplo."""
+    if not celular:
+        return "127.0.0.1"
+    if len(token) < 12 or token.startswith("troque-"):
+        raise SystemExit("Token fraco: troque KWISATZ_AUTH_TOKEN no .env (12+ caracteres) antes de abrir na rede.")
+    return "0.0.0.0"
+
+
 def install() -> None:
     """Cria o .venv e instala as dependências quando requirements.txt muda."""
     marker = ROOT / ".venv" / "requirements.installed"
@@ -74,13 +94,19 @@ def main() -> None:
         elif model not in models and f"{model}:latest" not in models:
             print(f"\nAVISO: modelo ausente. Rode:  ollama pull {model}")
 
+    celular = "--celular" in sys.argv
+    host = bind_host(celular, config.get("KWISATZ_AUTH_TOKEN", ""))
+
     subprocess.check_call([VENV_PYTHON, "-m", "alembic", "upgrade", "head"])
     worker = subprocess.Popen([VENV_PYTHON, "-m", "app.worker"])
     url = f"http://localhost:{PORT}"
     print(f"\nKWISATZ em {url}\nToken: {config.get('KWISATZ_AUTH_TOKEN', '')}\nPara parar: Ctrl+C\n")
+    if celular:
+        print(f"No celular (mesmo Wi-Fi): http://{lan_ip()}:{PORT}")
+        print("Use só em rede de casa: a conexão não é criptografada.\n")
     Timer(2, webbrowser.open, [url]).start()
     try:
-        subprocess.call([VENV_PYTHON, "-m", "uvicorn", "app.main:app", "--port", str(PORT)])
+        subprocess.call([VENV_PYTHON, "-m", "uvicorn", "app.main:app", "--host", host, "--port", str(PORT)])
     except KeyboardInterrupt:
         pass
     finally:

@@ -104,9 +104,10 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   padding: 0.65rem 0.85rem;
   border-radius: 10px;
   max-width: 85%;
-  white-space: pre-wrap;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
+.msg > div:first-child { white-space: pre-wrap; }
 .msg.user { align-self: flex-end; background: #1e3a8a; }
 .msg.assistant { align-self: flex-start; background: #1e293b; }
 .msg .meta { font-size: 0.75rem; color: var(--muted); margin-top: 0.25rem; }
@@ -138,3 +139,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .badge.err { color: var(--err); }
 .badge.muted { color: var(--muted); }
 .small { font-size: 0.82rem; color: var(--muted); }
+
+@media (max-width: 600px) {
+  .container { padding: 0.5rem; }
+  .toolbar { flex-wrap: wrap; }
+  .toolbar select { flex-basis: 100%; min-width: 0; }
+  .composer input, .composer textarea, .auth-form input, .composer select { min-width: 0; }
+  .auth-form { flex-basis: 100%; min-width: 0; }
+  #memory-form { flex-wrap: wrap; }
+  #memory-form input { flex-basis: 100%; }
+}

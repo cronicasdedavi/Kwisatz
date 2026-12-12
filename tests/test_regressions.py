@@ -94,3 +94,13 @@ def test_wikipedia_searches_before_summary(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_kw: real(transport=httpx.MockTransport(handler)))
     result = asyncio.run(worker_module.fetch_wikipedia_summary("como funciona o tcp ip"))
     assert result["extract"] == "Protocolos."
+
+
+def test_lan_mode_requires_strong_token():
+    import start
+
+    assert start.bind_host(False, "") == "127.0.0.1"
+    assert start.bind_host(True, "a" * 16) == "0.0.0.0"
+    for weak in ("", "curto", "troque-por-um-token-seguro"):
+        with pytest.raises(SystemExit):
+            start.bind_host(True, weak)
