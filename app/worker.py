@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.adapters.llm import ModelAdapterError, get_model_adapter
@@ -191,6 +191,13 @@ async def execute_task(db: Session, task: Task) -> None:
         db.commit()
 
 
+def requeue_orphaned_tasks(db: Session) -> None:
+    """Devolve à fila tarefas presas em 'running' por um encerramento do worker."""
+    # shortcut: supõe um único worker; com vários, trocar por heartbeat.
+    db.execute(update(Task).where(Task.status == "running").values(status="queued"))
+    db.commit()
+
+
 async def run_once(db: Session) -> bool:
     task = claim_next_task(db)
     if not task:
@@ -203,6 +210,8 @@ async def run_once(db: Session) -> bool:
 async def worker_loop() -> None:
     poll = get_settings().worker_poll_interval
     logger.info("KWISATZ worker iniciado (intervalo=%.1fs)", poll)
+    with SessionLocal() as db:
+        requeue_orphaned_tasks(db)
     while True:
         with SessionLocal() as db:
             did_work = await run_once(db)

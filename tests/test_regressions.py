@@ -42,3 +42,19 @@ def test_service_worker_served_at_root(client):
     resp = client.get("/sw.js")
     assert resp.status_code == 200
     assert "javascript" in resp.headers["content-type"]
+
+
+def test_orphaned_running_task_is_requeued(client, auth_headers, isolated_db):
+    task = client.post("/api/v1/tasks", json={"title": "x"}, headers=auth_headers).json()
+    with isolated_db() as db:
+        assert worker_module.claim_next_task(db)
+        worker_module.requeue_orphaned_tasks(db)
+    assert client.get(f"/api/v1/tasks/{task['id']}", headers=auth_headers).json()["status"] == "queued"
+
+
+def test_start_env_is_local_and_ollama_ready():
+    import start
+
+    text = start.env_text("tok", "qwen2.5:3b")
+    assert "DATABASE_URL=sqlite:///kwisatz.db" in text
+    assert "LLM_API_KEY=ollama" in text and "LLM_MODEL=qwen2.5:3b" in text

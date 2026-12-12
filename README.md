@@ -2,7 +2,17 @@
 
 Núcleo **FastAPI + PostgreSQL + Worker separado + PWA instalável**, independente de fornecedor de modelo (compatível com OpenAI / OmniRoute).
 
-## Configuração mínima e execução local (1 comando)
+## Windows, sem Docker (recomendado para PC modesto)
+
+1. Instale o [Python](https://www.python.org/downloads/) (3.12 ou mais novo, marque "Add to PATH") e o [Ollama](https://ollama.com).
+2. Baixe um modelo: `ollama pull qwen2.5:7b` (PC fraco: `ollama pull qwen2.5:3b`).
+3. Dê dois cliques em `iniciar.bat` (Linux/macOS: `python3 start.py`).
+4. Cole no navegador o token mostrado na janela e clique em **Conectar**.
+
+Os dados ficam em `kwisatz.db` e a configuração em `.env`. Para trocar de modelo, edite `LLM_MODEL` no `.env` e reinicie.
+Achou um erro? Copie o texto da janela preta e anote o que você fez antes dele aparecer.
+
+## Com Docker (PostgreSQL)
 
 ```bash
 cp .env.example .env

@@ -172,7 +172,10 @@ async function refreshAll() {
 }
 
 function connectWs() {
-  if (ws) ws.close();
+  if (ws) {
+    ws.onclose = null;
+    ws.close();
+  }
   const token = getToken();
   const statusEl = document.getElementById("ws-status");
   if (!token) {
@@ -192,6 +195,7 @@ function connectWs() {
   ws.onclose = () => {
     statusEl.textContent = "desconectado";
     statusEl.className = "badge warn";
+    setTimeout(connectWs, 5000);
   };
 }
 
@@ -233,16 +237,35 @@ document.getElementById("chat-form").addEventListener("submit", async (e) => {
   const input = document.getElementById("chat-input");
   const content = input.value.trim();
   if (!content || !activeConversationId) return;
+  const button = e.target.querySelector("button");
+  if (button.disabled) return;
+  button.disabled = true;
   input.value = "";
+  const box = document.getElementById("messages-list");
+  box.insertAdjacentHTML(
+    "beforeend",
+    `<div class="msg user">${escapeHtml(content)}</div><div class="msg assistant">Pensando… (modelo local pode demorar)</div>`
+  );
+  box.scrollTop = box.scrollHeight;
   try {
     await api(`/api/v1/conversations/${activeConversationId}/messages`, {
       method: "POST",
       body: JSON.stringify({ content }),
     });
-    await loadMessages();
-    await loadLogs();
   } catch (err) {
+    input.value = content;
     alert(`Erro no chat: ${err.message}`);
+  } finally {
+    button.disabled = false;
+    await refreshAll();
+  }
+});
+
+document.getElementById("chat-input").addEventListener("keydown", (e) => {
+  // Enter envia no computador; no celular continua quebrando linha
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) {
+    e.preventDefault();
+    e.target.form.requestSubmit();
   }
 });
 
