@@ -45,7 +45,12 @@
 
     <section id="tab-tasks" class="panel">
       <form id="task-form" class="composer">
-        <input id="task-topic" type="text" placeholder="Tema para pesquisar em segundo plano (ex.: Fotossíntese)" required />
+        <select id="task-type" aria-label="Tipo de tarefa">
+          <option value="agent">Agente</option>
+          <option value="research_topic">Wikipedia</option>
+          <option value="evolve">Evolução</option>
+        </select>
+        <input id="task-topic" type="text" aria-label="Objetivo" placeholder="Objetivo ou tema" />
         <button type="submit">Criar tarefa</button>
       </form>
       <div id="tasks-list" class="cards"></div>
@@ -73,6 +78,7 @@
           <button id="refresh-logs-btn" type="button">Atualizar</button>
         </div>
       </div>
+      <div id="models-list" class="card small"></div>
       <div id="logs-list" class="cards"></div>
     </section>
   </main>

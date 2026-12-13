@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.adapters.llm import ModelAdapterError, get_model_adapter
-from app.auth import require_auth, verify_ws_token
+from app.adapters.llm import ModelAdapterError, get_model_adapter, is_cooling
+from app.agent import approve_proposals, log_failed_models, model_stats
+from app.auth import require_auth, verify_token
+from app.config import get_settings
 from app.db import SessionLocal, get_db
 from app.memory import format_memories_for_prompt, retrieve_relevant_memories, save_memory
 from app.models import Conversation, ExecutionLog, Memory, Message, Task, utcnow
@@ -22,6 +24,7 @@ from app.schemas import (
     ExecutionLogOut,
     MemoryCreate,
     MemoryOut,
+    MemoryUpdate,
     MessageCreate,
     MessageOut,
     TaskCreate,
@@ -33,6 +36,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 HISTORY_LIMIT = 20
 
 app = FastAPI(title="KWISATZ Core", version="0.1.0")
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.get("/health")
@@ -176,6 +188,7 @@ async def send_message(
     try:
         llm_resp = await adapter.chat(prompt_messages, model=body.model)
     except ModelAdapterError as exc:
+        log_failed_models(db, exc.failed_models, conversation_id=conversation_id)
         db.add(
             ExecutionLog(
                 conversation_id=conversation_id,
@@ -191,6 +204,7 @@ async def send_message(
         db.commit()
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    log_failed_models(db, llm_resp.failed_models, conversation_id=conversation_id)
     assistant_msg = Message(
         conversation_id=conversation_id,
         role="assistant",
@@ -293,7 +307,7 @@ def resume_task(task_id: str, db: Session = Depends(get_db)) -> Task:
     task = db.get(Task, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
-    if task.status not in ("paused", "waiting_approval"):
+    if task.status != "paused":
         raise HTTPException(status_code=409, detail=f"Não é possível retomar tarefa em estado '{task.status}'.")
     task.status = "queued"
     task.updated_at = utcnow()
@@ -301,6 +315,47 @@ def resume_task(task_id: str, db: Session = Depends(get_db)) -> Task:
     db.commit()
     db.refresh(task)
     return task
+
+
+@app.post("/api/v1/tasks/{task_id}/approve", response_model=TaskOut, dependencies=[Depends(require_auth)])
+def approve_task(task_id: str, db: Session = Depends(get_db)) -> Task:
+    task = db.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    if task.status != "waiting_approval":
+        raise HTTPException(status_code=409, detail="Não há nada aguardando aprovação.")
+    adopted = approve_proposals(db, task)
+    task.status = "completed"
+    task.finished_at = utcnow()
+    db.add(ExecutionLog(task_id=task.id, action="evolution_approved", status="completed", verified=True,
+                        details_json={"strategies_adopted": adopted}))
+    db.commit()
+    db.refresh(task)
+    return task
+
+
+@app.get("/api/v1/models", dependencies=[Depends(require_auth)])
+def list_models(db: Session = Depends(get_db)) -> dict:
+    cfg = get_settings()
+    providers = [("principal", cfg.llm_base_url, cfg.llm_api_key, cfg.llm_model), *cfg.extra_providers]
+    return {
+        "providers": [{"name": n, "model": mod, "cooling": is_cooling(url.rstrip("/"), mod)}
+                      for n, url, _key, mod in providers],  # a chave nunca sai do servidor
+        "stats": model_stats(db),
+    }
+
+
+@app.patch("/api/v1/memories/{memory_id}", response_model=MemoryOut, dependencies=[Depends(require_auth)])
+def update_memory(memory_id: str, body: MemoryUpdate, db: Session = Depends(get_db)) -> Memory:
+    mem = db.get(Memory, memory_id)
+    if not mem:
+        raise HTTPException(status_code=404, detail="Memória não encontrada.")
+    mem.content = body.content.strip()
+    mem.tags_json = [t for t in (mem.tags_json or []) if t != "inferido"]  # o usuário confirmou/corrigiu
+    mem.updated_at = utcnow()
+    db.commit()
+    db.refresh(mem)
+    return mem
 
 
 @app.post("/api/v1/tasks/{task_id}/cancel", response_model=TaskOut, dependencies=[Depends(require_auth)])
@@ -376,11 +431,16 @@ def export_all_data(db: Session = Depends(get_db)) -> dict:
 
 
 @app.websocket("/ws/v1/events")
-async def events_ws(websocket: WebSocket, authorized: bool = Depends(verify_ws_token)) -> None:
-    if not authorized:
+async def events_ws(websocket: WebSocket) -> None:
+    # o token vem na primeira mensagem: na URL ele apareceria nos logs de acesso
+    await websocket.accept()
+    try:
+        token = await asyncio.wait_for(websocket.receive_text(), timeout=10)
+    except (asyncio.TimeoutError, WebSocketDisconnect, KeyError):
+        token = None
+    if not verify_token(token):
         await websocket.close(code=1008)
         return
-    await websocket.accept()
     last_marker: str | None = None
     try:
         while True:

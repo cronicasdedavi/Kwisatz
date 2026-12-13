@@ -11,6 +11,13 @@ O programa não é assinado: se o Windows avisar, clique em **Mais informações
 Conversas e configuração ficam em `%LOCALAPPDATA%\KWISATZ` e sobrevivem a atualizações.
 Para mudar o uso no celular, edite `KWISATZ_CELULAR` (1 ou 0) no `.env` dessa pasta.
 
+## Agente, modelos e evolução
+
+- **Tarefas > Agente:** planeja, pesquisa (Wikipedia, Hacker News, GitHub), responde e revisa a própria resposta. Se a revisão reprovar, a tarefa fica como `failed`, com o motivo. A revisão é feita por um modelo e pode errar.
+- **Tarefas > Evolução:** analisa falhas, pesquisa e **propõe** melhorias. Nada é aplicado sem você aprovar. Só regras de estratégia são aplicadas (viram memória, que você pode excluir); o programa **não altera o próprio código**.
+- **Modelos:** o principal é o do `.env`; veja os provedores extras em `.env.example` (copie as linhas para `%LOCALAPPDATA%\\KWISATZ\\.env`). Modelos que falharam há pouco vão para o fim da fila.
+- **Limites:** memória por palavras-chave (sem embeddings); chaves ficam em texto no `.env`; acesso pela rede sem HTTPS.
+
 ## Windows, pelo código-fonte
 
 1. Instale o [Python](https://www.python.org/downloads/) (3.12 ou mais novo, marque "Add to PATH") e o [Ollama](https://ollama.com).

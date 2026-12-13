@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
+from urllib.parse import urlsplit
 import httpx
 
 from app.config import Settings, get_settings
@@ -19,10 +21,30 @@ class LLMResponse:
     usage: dict | None = None
     attempts: int = 1
     fallback_used: bool = False
+    failed_models: tuple[str, ...] = ()
 
 
 class ModelAdapterError(RuntimeError):
     """Raised when the configured LLM endpoint fails or is misconfigured."""
+
+    failed_models: tuple[str, ...] = ()
+
+
+# falha recente manda a rota para o fim da fila durante este período
+COOLDOWN_SECONDS = 120
+_last_failure: dict[tuple[str, str], float] = {}
+
+
+def is_cooling(base_url: str, model: str) -> bool:
+    return time.monotonic() - _last_failure.get((base_url, model), -COOLDOWN_SECONDS) < COOLDOWN_SECONDS
+
+
+def _is_local_host(host: str) -> bool:
+    """localhost, IP privado ou nome sem domínio (ex.: serviço do Docker)."""
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return "." not in host or host.endswith(".local")
 
 
 class ModelAdapter(Protocol):
@@ -44,6 +66,10 @@ class OpenAICompatibleAdapter:
             raise ModelAdapterError("LLM_BASE_URL não configurado.")
         if not self._api_key:
             raise ModelAdapterError("LLM_API_KEY não configurado no ambiente.")
+
+        parts = urlsplit(self._base_url)
+        if parts.scheme != "https" and not _is_local_host(parts.hostname or ""):
+            raise ModelAdapterError("Endpoint remoto sem HTTPS recusado: a chave viajaria em texto puro.")
 
         chosen_model = model or self._default_model
         url = f"{self._base_url}/chat/completions"
@@ -67,7 +93,8 @@ class OpenAICompatibleAdapter:
 
         if resp.status_code >= 400:
             raise ModelAdapterError(
-                f"Provedor ({chosen_model}) retornou HTTP {resp.status_code}: {resp.text[:300]}"
+                f"Provedor ({chosen_model}) retornou HTTP {resp.status_code}: "
+                f"{resp.text.replace(self._api_key, '***')[:300]}"
             )
 
         try:
@@ -100,49 +127,51 @@ class ModelRouter:
 
     async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
         errors: list[str] = []
+        failed: list[str] = []
         candidates = list(self._routes)
         if model:
             candidates = [(candidates[0][0], model), *candidates]
+        # ordenação estável: rotas que falharam há pouco vão para o fim
+        candidates.sort(key=lambda r: is_cooling(getattr(r[0], "_base_url", str(id(r[0]))), r[1]))
 
         for idx, (adapter, candidate_model) in enumerate(candidates, start=1):
+            key = (getattr(adapter, "_base_url", str(id(adapter))), candidate_model)
             try:
                 resp = await adapter.chat(messages, model=candidate_model)
-                return LLMResponse(
-                    content=resp.content,
-                    model=resp.model,
-                    duration_ms=resp.duration_ms,
-                    cost_usd=resp.cost_usd,
-                    usage=resp.usage,
-                    attempts=idx,
-                    fallback_used=idx > 1,
-                )
             except ModelAdapterError as exc:
+                _last_failure[key] = time.monotonic()
                 errors.append(str(exc))
+                failed.append(candidate_model)
+                continue
+            _last_failure.pop(key, None)
+            return replace(resp, attempts=idx, fallback_used=idx > 1, failed_models=tuple(failed))
 
-        raise ModelAdapterError(" | ".join(errors) or "Nenhum modelo disponível.")
+        error = ModelAdapterError(" | ".join(errors) or "Nenhum modelo disponível.")
+        error.failed_models = tuple(failed)
+        raise error
 
 
-def get_model_adapter(settings: Settings | None = None) -> ModelAdapter:
+# 0 = local, 1 = nuvem com plano gratuito (ou gateway), 2 = pago
+_TIERS = {"ollama": 0, "omniroute": 1, "gemini": 1, "openai": 2, "claude": 2}
+
+
+def get_model_adapter(settings: Settings | None = None, complex_task: bool = False) -> ModelAdapter:
+    """Monta a ordem de rotas. Tarefas complexas tentam antes a nuvem gratuita; pagos por último."""
     cfg = settings or get_settings()
     if cfg.llm_provider not in ("openai", "openai_compatible", "omniroute"):
         raise ModelAdapterError(f"LLM_PROVIDER desconhecido: {cfg.llm_provider}")
 
-    primary = OpenAICompatibleAdapter(
-        base_url=cfg.llm_base_url,
-        api_key=cfg.llm_api_key,
-        default_model=cfg.llm_model,
-        timeout=cfg.llm_timeout_seconds,
-    )
+    def adapter(base_url: str, key: str, model: str) -> OpenAICompatibleAdapter:
+        return OpenAICompatibleAdapter(base_url, key, model, cfg.llm_timeout_seconds)
+
+    primary = adapter(cfg.llm_base_url, cfg.llm_api_key, cfg.llm_model)
     routes: list[tuple[ModelAdapter, str]] = [(primary, cfg.llm_model)]
+    for fb_model in cfg.llm_fallback_models:
+        fb = adapter(cfg.llm_fallback_base_url or cfg.llm_base_url,
+                     cfg.llm_fallback_api_key or cfg.llm_api_key, fb_model)
+        routes.append((fb, fb_model))
 
-    if cfg.llm_fallback_models:
-        fb_adapter = OpenAICompatibleAdapter(
-            base_url=cfg.llm_fallback_base_url or cfg.llm_base_url,
-            api_key=cfg.llm_fallback_api_key or cfg.llm_api_key,
-            default_model=cfg.llm_fallback_models[0],
-            timeout=cfg.llm_timeout_seconds,
-        )
-        for fb_model in cfg.llm_fallback_models:
-            routes.append((fb_adapter, fb_model))
-
-    return ModelRouter(routes)
+    extras = sorted(cfg.extra_providers, key=lambda p: _TIERS[p[0]])
+    free_cloud = [(adapter(u, k, m), m) for n, u, k, m in extras if complex_task and _TIERS[n] == 1]
+    rest = [(adapter(u, k, m), m) for n, u, k, m in extras if not (complex_task and _TIERS[n] == 1)]
+    return ModelRouter(free_cloud + routes + rest)

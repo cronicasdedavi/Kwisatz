@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import secrets
-from fastapi import Header, HTTPException, Query, status
+import time
+from fastapi import Header, HTTPException, Request, status
 
 from app.config import get_settings
 
@@ -15,7 +16,13 @@ def verify_token(candidate: str | None) -> bool:
     return secrets.compare_digest(candidate.strip(), expected.strip())
 
 
+MAX_FAILURES = 10
+WINDOW_SECONDS = 60
+_failures: dict[str, list[float]] = {}
+
+
 def require_auth(
+    request: Request,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ) -> str:
@@ -25,14 +32,16 @@ def require_auth(
     elif x_api_key:
         token = x_api_key.strip()
 
+    client = request.client.host if request.client else "?"
+    recent = [t for t in _failures.get(client, []) if time.monotonic() - t < WINDOW_SECONDS]
+    if len(recent) >= MAX_FAILURES:
+        raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde um minuto.")
     if not verify_token(token):
+        if token:
+            _failures[client] = [*recent, time.monotonic()]
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token inválido ou ausente.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return token or ""
-
-
-def verify_ws_token(token: str | None = Query(default=None)) -> bool:
-    return verify_token(token)

@@ -5,24 +5,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.adapters.llm import ModelAdapterError, get_model_adapter
+from app.agent import Interrupted, run_agent, run_evolve
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import ExecutionLog, Task, utcnow
 
+RETRY_DELAY_SECONDS = 30
 logger = logging.getLogger("kwisatz.worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 
 def claim_next_task(db: Session) -> Task | None:
     """Atomically claim one queued task using SKIP LOCKED on PostgreSQL."""
-    stmt = select(Task).where(Task.status == "queued").order_by(Task.created_at.asc()).limit(1)
+    # tarefa que já falhou espera um pouco antes da nova tentativa
+    cutoff = utcnow() - timedelta(seconds=RETRY_DELAY_SECONDS)
+    stmt = (
+        select(Task)
+        .where(Task.status == "queued", or_(Task.error.is_(None), Task.updated_at < cutoff))
+        .order_by(Task.created_at.asc())
+        .limit(1)
+    )
     if db.bind and db.bind.dialect.name == "postgresql":
         stmt = stmt.with_for_update(skip_locked=True)
 
@@ -158,6 +167,19 @@ async def execute_task(db: Session, task: Task) -> None:
             }
             task.finished_at = utcnow()
             task.updated_at = utcnow()
+        elif task.type == "agent":
+            verified, reason = await run_agent(db, task, get_model_adapter(complex_task=True))
+            # resultado reprovado não é declarado concluído
+            task.status = "completed" if verified else "failed"
+            task.error = None if verified else f"Reprovado na verificação: {reason}"
+            task.finished_at = utcnow()
+            task.updated_at = utcnow()
+        elif task.type == "evolve":
+            await run_evolve(db, task, get_model_adapter(complex_task=True))
+            task.status = "waiting_approval"
+            task.error = None
+            task.updated_at = utcnow()
+            verified = False
         else:
             raise ValueError(f"Tipo de tarefa não suportado: {task.type}")
 
@@ -169,13 +191,15 @@ async def execute_task(db: Session, task: Task) -> None:
                 model=model_used,
                 duration_ms=duration_ms,
                 cost_usd=cost_usd,
-                status="completed",
+                status=task.status,
                 attempts=task.attempts,
                 verified=verified,
                 details_json={"source_url": (task.result_json or {}).get("source_url")},
             )
         )
         db.commit()
+    except Interrupted:
+        logger.info("Task %s interrompida pelo usuário.", task.id)
     except Exception as exc:
         if _is_interrupted(db, task.id):  # não desfazer pausa/cancelamento
             return
@@ -203,8 +227,28 @@ async def execute_task(db: Session, task: Task) -> None:
 def requeue_orphaned_tasks(db: Session) -> None:
     """Devolve à fila tarefas presas em 'running' por um encerramento do worker."""
     # shortcut: supõe um único worker; com vários, trocar por heartbeat.
-    db.execute(update(Task).where(Task.status == "running").values(status="queued"))
+    # quem já esgotou as tentativas não volta: pode ser a causa da queda
+    running = Task.status == "running"
+    db.execute(update(Task).where(running, Task.attempts >= Task.max_attempts)
+               .values(status="failed", error="Interrompida repetidas vezes."))
+    db.execute(update(Task).where(running).values(status="queued"))
     db.commit()
+
+
+def schedule_evolution(db: Session, hours: float) -> bool:
+    """Cria um ciclo de evolução quando passou o intervalo e não há proposta pendente."""
+    if hours <= 0:
+        return False
+    recent = db.scalar(select(Task.id).where(
+        Task.type == "evolve",
+        or_(Task.created_at > utcnow() - timedelta(hours=hours),
+            Task.status.in_(("queued", "running", "waiting_approval", "paused"))),
+    ).limit(1))
+    if recent:
+        return False
+    db.add(Task(type="evolve", title="Ciclo de evolução automático", payload_json={}))
+    db.commit()
+    return True
 
 
 async def run_once(db: Session) -> bool:
@@ -222,8 +266,13 @@ async def worker_loop() -> None:
     with SessionLocal() as db:
         requeue_orphaned_tasks(db)
     while True:
-        with SessionLocal() as db:
-            did_work = await run_once(db)
+        try:
+            with SessionLocal() as db:
+                schedule_evolution(db, get_settings().evolve_hours)
+                did_work = await run_once(db)
+        except Exception:  # ex.: banco ocupado; o worker não pode morrer em silêncio
+            logger.exception("Falha no worker; tentando de novo.")
+            did_work = False
         if not did_work:
             await asyncio.sleep(poll)
 

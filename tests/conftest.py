@@ -58,3 +58,13 @@ def client(isolated_db):
 @pytest.fixture()
 def auth_headers() -> dict[str, str]:
     return {"Authorization": "Bearer test-secret-token"}
+
+
+@pytest.fixture(autouse=True)
+def reset_in_memory_state():
+    """Bloqueio de tentativas e espera de modelos não podem vazar entre testes."""
+    from app import auth
+    from app.adapters import llm
+
+    auth._failures.clear()
+    llm._last_failure.clear()

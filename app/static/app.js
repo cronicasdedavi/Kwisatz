@@ -73,7 +73,8 @@ async function loadTasks() {
   box.innerHTML = tasks
     .map((t) => {
       const canPause = t.status === "queued" || t.status === "running";
-      const canResume = t.status === "paused" || t.status === "waiting_approval";
+      const canResume = t.status === "paused";
+      const canApprove = t.status === "waiting_approval";
       const canCancel = t.status !== "completed" && t.status !== "cancelled";
       const summary = t.result_json?.summary || "";
       const source = t.result_json?.source_url || "";
@@ -84,17 +85,30 @@ async function loadTasks() {
           <span class="badge">${escapeHtml(t.status)}</span>
         </div>
         <div class="small">Tipo: ${escapeHtml(t.type)} · Tentativas: ${t.attempts}/${t.max_attempts}</div>
-        ${summary ? `<div>${escapeHtml(summary)}</div>` : ""}
+        ${t.result_json?.progress ? `<div class="small">Andamento: ${escapeHtml(t.result_json.progress)}</div>` : ""}
+        ${summary ? `<div><span style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(summary)}</span></div>` : ""}
         ${source ? `<div class="small">Fonte: ${escapeHtml(source)}</div>` : ""}
         ${t.error ? `<div class="small badge err">Erro: ${escapeHtml(t.error)}</div>` : ""}
         <div class="actions">
           ${canPause ? `<button class="secondary" onclick="taskAction('${t.id}','pause')">Pausar</button>` : ""}
           ${canResume ? `<button onclick="taskAction('${t.id}','resume')">Retomar</button>` : ""}
+          ${canApprove ? `<button onclick="taskAction('${t.id}','approve')">Aprovar estratégias</button>` : ""}
           ${canCancel ? `<button class="danger" onclick="taskAction('${t.id}','cancel')">Cancelar</button>` : ""}
         </div>
       </div>`;
     })
     .join("");
+}
+
+async function loadModels() {
+  const data = await api("/api/v1/models");
+  const lines = data.providers.map(
+    (p) => `${p.name}: ${p.model}${p.cooling ? " (falhou há pouco)" : ""}`
+  );
+  for (const [model, s] of Object.entries(data.stats)) {
+    lines.push(`${model} — ${s.calls} chamadas, ${s.failures} falhas, média ${s.avg_ms ?? "-"} ms`);
+  }
+  document.getElementById("models-list").innerHTML = lines.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
 }
 
 async function loadLogs() {
@@ -136,14 +150,28 @@ async function loadMemories() {
       <div class="card">
         <div class="card-head">
           <span class="badge">${escapeHtml(m.kind)}</span>
-          <button class="danger" onclick="removeMemory('${m.id}')">Excluir</button>
+          <span class="actions">
+            <button class="secondary" onclick="editMemory('${m.id}')">Corrigir</button>
+            <button class="danger" onclick="removeMemory('${m.id}')">Excluir</button>
+          </span>
         </div>
-        <div>${escapeHtml(m.content)}</div>
-        <div class="small">Importância: ${m.importance}</div>
+        <div id="mem-${m.id}">${escapeHtml(m.content)}</div>
+        <div class="small">${m.tags_json.includes("inferido") ? "Inferido pelo agente · " : ""}Importância: ${m.importance}</div>
       </div>`
     )
     .join("");
 }
+
+window.editMemory = async (id) => {
+  const content = prompt("Corrigir memória:", document.getElementById(`mem-${id}`).textContent);
+  if (!content?.trim()) return;
+  try {
+    await api(`/api/v1/memories/${id}`, { method: "PATCH", body: JSON.stringify({ content }) });
+    await loadMemories();
+  } catch (err) {
+    alert(err.message);
+  }
+};
 
 window.removeMemory = async (id) => {
   try {
@@ -166,7 +194,7 @@ window.taskAction = async (id, action) => {
 async function refreshAll() {
   if (!getToken()) return;
   try {
-    await Promise.all([loadConversations(), loadTasks(), loadMemories(), loadLogs()]);
+    await Promise.all([loadConversations(), loadTasks(), loadMemories(), loadLogs(), loadModels()]);
   } catch (err) {
     console.error(err);
   }
@@ -184,14 +212,17 @@ function connectWs() {
     return;
   }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(`${proto}//${location.host}/ws/v1/events?token=${encodeURIComponent(token)}`);
+  ws = new WebSocket(`${proto}//${location.host}/ws/v1/events`);
   ws.onopen = () => {
+    ws.send(token);
     statusEl.textContent = "conectado";
     statusEl.className = "badge ok";
   };
   ws.onmessage = () => {
     loadTasks().catch(() => {});
     loadLogs().catch(() => {});
+    statusEl.textContent = "conectado";
+    statusEl.className = "badge ok";
   };
   ws.onclose = () => {
     statusEl.textContent = "desconectado";
@@ -297,15 +328,16 @@ document.getElementById("task-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = document.getElementById("task-topic");
   const topic = input.value.trim();
-  if (!topic) return;
+  const kind = document.getElementById("task-type").value;
+  if (!topic && kind !== "evolve") return;
   input.value = "";
   try {
     await api("/api/v1/tasks", {
       method: "POST",
       body: JSON.stringify({
-        type: "research_topic",
-        title: `Pesquisar: ${topic}`,
-        payload: { topic },
+        type: kind,
+        title: `${{ agent: "Agente", evolve: "Evolução", research_topic: "Pesquisar" }[kind]}: ${topic || "desempenho"}`.slice(0, 240),
+        payload: { topic, goal: topic },
       }),
     });
     await loadTasks();
