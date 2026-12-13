@@ -209,6 +209,12 @@ document.querySelectorAll(".tab").forEach((btn) => {
   });
 });
 
+// o KWISATZ.exe abre a janela com #token=..., para não precisar digitar
+const urlToken = new URLSearchParams(location.hash.slice(1)).get("token");
+if (urlToken) {
+  localStorage.setItem(TOKEN_KEY, urlToken);
+  history.replaceState(null, "", location.pathname);
+}
 document.getElementById("token-input").value = getToken();
 document.getElementById("auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();

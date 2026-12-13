@@ -21,3 +21,37 @@ jobs:
           curl -sf --retry 60 --retry-delay 5 --retry-all-errors http://localhost:8000/health || ok=0
           cat inicio.log
           test $ok = 1
+
+  app:
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements.txt pyinstaller==6.*
+      - run: python build.py
+      - name: o .exe abre, serve a interface e executa o worker
+        shell: bash
+        env:
+          KWISATZ_HOME: ${{ runner.temp }}/kwisatz
+          KWISATZ_SEM_JANELA: "1"
+        run: |
+          ./dist/KWISATZ.exe < /dev/null > app.log 2>&1 &
+          curl -sf --retry 30 --retry-delay 3 --retry-all-errors http://localhost:8000/health || { cat app.log; exit 1; }
+          curl -sf http://localhost:8000/ | grep -q KWISATZ
+          curl -sf http://localhost:8000/sw.js > /dev/null
+          T=$(grep TOKEN "$KWISATZ_HOME/.env" | cut -d= -f2 | tr -d '\r')
+          curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" -d '{"title":"teste"}' http://localhost:8000/api/v1/tasks > /dev/null
+          sleep 20
+          curl -sf -H "Authorization: Bearer $T" http://localhost:8000/api/v1/logs | grep -q task_execute
+          taskkill //F //IM KWISATZ.exe
+      - name: publicar o .exe
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v0.1.${{ github.run_number }}" dist/KWISATZ.exe --title "KWISATZ 0.1.${{ github.run_number }}" --notes "Baixe KWISATZ.exe e dê dois cliques. Precisa do Ollama." --latest

@@ -2,7 +2,16 @@
 
 Núcleo **FastAPI + PostgreSQL + Worker separado + PWA instalável**, independente de fornecedor de modelo (compatível com OpenAI / OmniRoute).
 
-## Windows, sem Docker (recomendado para PC modesto)
+## Windows: aplicativo pronto (mais fácil)
+
+1. Instale o [Ollama](https://ollama.com) e rode `ollama pull qwen2.5:3b`.
+2. Baixe o [KWISATZ.exe](https://github.com/cronicasdedavi/Kwisatz/releases/latest/download/KWISATZ.exe) e dê dois cliques.
+
+O programa não é assinado: se o Windows avisar, clique em **Mais informações > Executar assim mesmo**.
+Conversas e configuração ficam em `%LOCALAPPDATA%\KWISATZ` e sobrevivem a atualizações.
+Para mudar o uso no celular, edite `KWISATZ_CELULAR` (1 ou 0) no `.env` dessa pasta.
+
+## Windows, pelo código-fonte
 
 1. Instale o [Python](https://www.python.org/downloads/) (3.12 ou mais novo, marque "Add to PATH") e o [Ollama](https://ollama.com).
 2. Baixe um modelo: `ollama pull qwen2.5:7b` (PC fraco: `ollama pull qwen2.5:3b`).

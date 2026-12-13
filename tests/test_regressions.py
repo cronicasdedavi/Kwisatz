@@ -104,3 +104,17 @@ def test_lan_mode_requires_strong_token():
     for weak in ("", "curto", "troque-por-um-token-seguro"):
         with pytest.raises(SystemExit):
             start.bind_host(True, weak)
+
+
+def test_desktop_prepare_creates_config_once(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    import desktop
+
+    for name in ("KWISATZ_AUTH_TOKEN", "DATABASE_URL", "LLM_BASE_URL", "LLM_API_KEY",
+                 "LLM_MODEL", "LLM_TIMEOUT_SECONDS", "KWISATZ_CELULAR"):
+        monkeypatch.setenv(name, "")  # monkeypatch restaura o que o .env sobrescrever
+    monkeypatch.setattr(desktop.start, "ollama_models", lambda: None)
+    monkeypatch.setattr("builtins.input", lambda _msg: "s")
+
+    token = desktop.prepare(tmp_path)
+    assert len(token) >= 12 and desktop.prepare(tmp_path) == token
+    assert "KWISATZ_CELULAR=1" in (tmp_path / ".env").read_text(encoding="utf-8")
