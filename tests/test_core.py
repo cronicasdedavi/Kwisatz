@@ -240,7 +240,7 @@ def test_research_survives_a_failing_source(monkeypatch):
             return httpx.Response(403)
         if request.url.host == "hn.algolia.com":
             return httpx.Response(200, json={"hits": [{"title": "H", "url": "javascript:alert(1)", "objectID": "1"}]})
-        return httpx.Response(200, json={"query": {"search": [{"title": "W", "pageid": 7, "snippet": "<b>a</b>"}]}})
+        return httpx.Response(200, json={"query": {"pages": {"7": {"title": "W", "pageid": 7, "index": 1, "extract": "a"}}}})
 
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: real(transport=httpx.MockTransport(handler)))

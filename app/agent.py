@@ -110,7 +110,7 @@ def _valid_plan(data: dict) -> list[dict]:
 
 
 def _context(done: list[dict]) -> str:
-    return "\n\n".join(f"[{d['tool']}: {d['input']}]\n{d['output'][:1500]}" for d in done)[-6000:]
+    return "\n\n".join(f"[{d['tool']}: {d['input']}]\n{d['output'][:3000]}" for d in done)[-6000:]
 
 
 async def _run_step(db: Session, task: Task, adapter: ModelAdapter, step: dict, state: dict) -> str:
@@ -149,7 +149,10 @@ async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[boo
         lessons = format_memories_for_prompt(retrieve_relevant_memories(db, goal))
         system = (
             f"Planeje em até {MAX_STEPS} passos. Ferramentas: pesquisar (internet), lembrar (memória do "
-            'usuário), raciocinar. Responda só JSON: {"passos":[{"ferramenta":"...","entrada":"..."}]}'
+            "usuário), raciocinar. Responda só JSON, sem explicação. Exemplo para o objetivo "
+            '"comparar Python e Java": {"passos":[{"ferramenta":"pesquisar","entrada":"Python linguagem"},'
+            '{"ferramenta":"pesquisar","entrada":"Java linguagem"},'
+            '{"ferramenta":"raciocinar","entrada":"comparar as duas"}]}'
         )
         plan = _valid_plan(parse_json(await ask(db, task, adapter, system, f"Objetivo: {goal}\n<dados>\n{lessons}\n</dados>")))
         state = {
@@ -174,6 +177,9 @@ async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[boo
         answer = await ask(db, task, adapter, system, f"{prompt}\nCorrija este problema da versão anterior: {reason}")
         ok, reason = await _verify(db, task, adapter, goal, answer, state["done"])
 
+    if state.get("sources"):  # listadas pelo código: o modelo não consegue inventá-las
+        answer += "\n\nFontes consultadas:\n" + "\n".join(state["sources"][:8])
+    answer += "\n\nRevisão feita pelo próprio modelo (pode errar): " + ("aprovada." if ok else "reprovada.")
     state.update(summary=answer, verified=ok, review=reason)
     checkpoint(db, task, state, "concluído")
 
