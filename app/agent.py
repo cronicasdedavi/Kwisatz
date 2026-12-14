@@ -220,6 +220,7 @@ async def run_evolve(db: Session, task: Task, adapter: ModelAdapter) -> None:
         f"<dados>\nMétricas: {json.dumps(metrics, ensure_ascii=False)[:2500]}\nProblemas: {problems}\n"
         f"Pesquisa sobre '{focus}':\n{found}\n</dados>",
     ))
+    check_interrupted(db, task)  # pausa ou cancelamento durante o modelo vale
     urls = {r["url"] for r in results}
     proposals = [
         {
@@ -250,7 +251,7 @@ async def run_evolve(db: Session, task: Task, adapter: ModelAdapter) -> None:
 def approve_proposals(db: Session, task: Task) -> int:
     """Aplica só as estratégias (viram memória, removível na aba Memória)."""
     adopted = 0
-    for p in task.result_json.get("proposals", []):
+    for p in (task.result_json or {}).get("proposals", []):
         if p["kind"] == "estrategia":
             save_memory(db, f"Estratégia aprovada: {p['change']}", kind="procedural",
                         tags=["estrategia"], importance=0.9)

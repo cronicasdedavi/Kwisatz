@@ -247,3 +247,17 @@ def test_research_survives_a_failing_source(monkeypatch):
     results, failed = asyncio.run(search("memória"))
     assert failed == ["github"]
     assert [(r["source"], r["snippet"]) for r in results] == [("wikipedia", "a")]
+
+
+def test_pause_while_model_answers_evolution_is_respected(setup, client, auth_headers):
+    use, create, run, get = setup
+    task_id = create("evolve")
+
+    class PauseMidway(Scripted):
+        async def chat(self, messages, model=None):
+            client.post(f"/api/v1/tasks/{task_id}/pause", headers=auth_headers)
+            return await super().chat(messages, model)
+
+    use(PauseMidway(proposals=[{"titulo": "t", "mudanca": "m", "tipo": "estrategia"}]))
+    run()
+    assert get(task_id)["status"] == "paused"

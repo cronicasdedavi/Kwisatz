@@ -70,5 +70,5 @@ def get_settings() -> Settings:
         llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "45")),
         worker_poll_interval=float(os.getenv("WORKER_POLL_INTERVAL", "1.5")),
         extra_providers=_extra_providers(),
-        evolve_hours=float(os.getenv("KWISATZ_EVOLVE_HOURS", "0")),
+        evolve_hours=float(os.getenv("KWISATZ_EVOLVE_HOURS") or 0),
     )
