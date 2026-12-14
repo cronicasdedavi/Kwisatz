@@ -53,6 +53,17 @@ def _sources(query: str) -> list[tuple[str, str, dict, object]]:
     return sources
 
 
+_ASK = re.compile(
+    r"^(?:(?:por favor|me|explique|pesquise|resuma|descreva|fale|sobre|o que (?:é|são)|como funcionam?|o|a|os|as)\b,? *)+",
+    re.IGNORECASE,
+)
+
+
+def search_terms(goal: str) -> str:
+    """Tira o pedido ('explique o que é...') e deixa o assunto, que é o que a busca acha."""
+    return _ASK.sub("", goal.strip()).strip(" ?.!") or goal
+
+
 async def search(query: str) -> tuple[list[dict], list[str]]:
     """Devolve (resultados, fontes que falharam). Uma fonte fora do ar não derruba as outras."""
     query = " ".join(query.split())[:200]

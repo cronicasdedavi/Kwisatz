@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.adapters.llm import ModelAdapter, ModelAdapterError
 from app.memory import format_memories_for_prompt, retrieve_relevant_memories, save_memory
 from app.models import ExecutionLog, Task, utcnow
-from app.research import search
+from app.research import search, search_terms
 
 TOOLS = ("pesquisar", "lembrar", "raciocinar")
 MAX_STEPS = 6
@@ -56,11 +56,11 @@ def parse_json(text: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-async def ask(db: Session, task: Task, adapter: ModelAdapter, system: str, user: str) -> str:
+async def ask(db: Session, task: Task, adapter: ModelAdapter, system: str, user: str, json_mode: bool = False) -> str:
     """Chama o modelo e registra duração, custo e falhas para a avaliação de desempenho."""
     messages = [{"role": "system", "content": f"{system}\n{_GUARD}"}, {"role": "user", "content": user}]
     try:
-        resp = await adapter.chat(messages)
+        resp = await adapter.chat(messages, **({"json_mode": True} if json_mode else {}))
     except ModelAdapterError as exc:
         log_failed_models(db, exc.failed_models, task_id=task.id)
         raise
@@ -133,6 +133,7 @@ async def _verify(db: Session, task: Task, adapter: ModelAdapter, goal: str, ans
         'Você é um revisor rigoroso. A resposta cumpre o objetivo e se apoia nos dados? '
         'Responda só JSON: {"ok": true|false, "motivo": "..."}',
         f"Objetivo: {goal}\n<dados>\n{_context(done)}\n</dados>\nResposta:\n<dados>\n{answer[:4000]}\n</dados>",
+        json_mode=True,
     )
     data = parse_json(reply)
     if not isinstance(data.get("ok"), bool):
@@ -154,10 +155,10 @@ async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[boo
             '{"ferramenta":"pesquisar","entrada":"Java linguagem"},'
             '{"ferramenta":"raciocinar","entrada":"comparar as duas"}]}'
         )
-        plan = _valid_plan(parse_json(await ask(db, task, adapter, system, f"Objetivo: {goal}\n<dados>\n{lessons}\n</dados>")))
+        plan = _valid_plan(parse_json(await ask(db, task, adapter, system, f"Objetivo: {goal}\n<dados>\n{lessons}\n</dados>", json_mode=True)))
         state = {
             "goal": goal,
-            "plan": plan or [{"tool": "lembrar", "input": goal}, {"tool": "pesquisar", "input": goal}],
+            "plan": plan or [{"tool": "lembrar", "input": goal}, {"tool": "pesquisar", "input": search_terms(goal)}],
             "default_plan": not plan,  # o modelo não produziu um plano válido
             "done": [],
         }
@@ -217,23 +218,25 @@ async def run_evolve(db: Session, task: Task, adapter: ModelAdapter) -> None:
     focus = str(task.payload_json.get("topic") or "").strip() or "LLM agent planning memory"
     results, failed = await search(focus)
     check_interrupted(db, task)
-    found = "\n".join(f"- {r['title']}: {r['snippet']} <{r['url']}>" for r in results)
+    # o modelo cita pelo número e o código resolve a URL: não há como inventar fonte
+    found = "\n".join(f"[{i}] {r['title']}: {r['snippet'][:300]}" for i, r in enumerate(results, 1))
     reply = parse_json(await ask(
         db, task, adapter,
         "Proponha até 3 melhorias para este agente. 'estrategia' é uma regra de como planejar ou "
         "responder; 'codigo' exige um programador. Responda só JSON: "
-        '{"propostas":[{"titulo":"...","mudanca":"...","tipo":"estrategia|codigo","evidencia":"url"}]}',
+        '{"propostas":[{"titulo":"...","mudanca":"...","tipo":"estrategia|codigo","fonte":1}]} onde "fonte" é o número do item da pesquisa que apoia a proposta.',
         f"<dados>\nMétricas: {json.dumps(metrics, ensure_ascii=False)[:2500]}\nProblemas: {problems}\n"
         f"Pesquisa sobre '{focus}':\n{found}\n</dados>",
+        json_mode=True,
     ))
     check_interrupted(db, task)  # pausa ou cancelamento durante o modelo vale
-    urls = {r["url"] for r in results}
+    urls = {i: r["url"] for i, r in enumerate(results, 1)}
     proposals = [
         {
             "title": str(p.get("titulo", ""))[:150],
             "change": str(p.get("mudanca", ""))[:600],
             "kind": "estrategia" if p.get("tipo") == "estrategia" else "codigo",
-            "evidence": p.get("evidencia") if p.get("evidencia") in urls else None,  # descarta URL inventada
+            "evidence": urls.get(int(n)) if str(n := p.get("fonte")).isdigit() else None,
         }
         for p in (reply.get("propostas") if isinstance(reply.get("propostas"), list) else [])[:3]
         if isinstance(p, dict) and p.get("mudanca")

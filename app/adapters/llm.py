@@ -48,7 +48,7 @@ def _is_local_host(host: str) -> bool:
 
 
 class ModelAdapter(Protocol):
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+    async def chat(self, messages: list[dict[str, str]], model: str | None = None, json_mode: bool = False) -> LLMResponse:
         ...
 
 
@@ -61,7 +61,7 @@ class OpenAICompatibleAdapter:
         self._default_model = default_model
         self._timeout = timeout
 
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+    async def chat(self, messages: list[dict[str, str]], model: str | None = None, json_mode: bool = False) -> LLMResponse:
         if not self._base_url:
             raise ModelAdapterError("LLM_BASE_URL não configurado.")
         if not self._api_key:
@@ -81,6 +81,9 @@ class OpenAICompatibleAdapter:
             "model": chosen_model,
             "messages": messages,
         }
+        # força JSON válido; a camada compatível da Anthropic recusa este campo
+        if json_mode and "anthropic.com" not in self._base_url:
+            payload["response_format"] = {"type": "json_object"}
 
         started = time.perf_counter()
         try:
@@ -125,7 +128,7 @@ class ModelRouter:
     def __init__(self, routes: list[tuple[ModelAdapter, str]]) -> None:
         self._routes = routes
 
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+    async def chat(self, messages: list[dict[str, str]], model: str | None = None, json_mode: bool = False) -> LLMResponse:
         errors: list[str] = []
         failed: list[str] = []
         candidates = list(self._routes)
@@ -137,7 +140,8 @@ class ModelRouter:
         for idx, (adapter, candidate_model) in enumerate(candidates, start=1):
             key = (getattr(adapter, "_base_url", str(id(adapter))), candidate_model)
             try:
-                resp = await adapter.chat(messages, model=candidate_model)
+                extra = {"json_mode": True} if json_mode else {}
+                resp = await adapter.chat(messages, model=candidate_model, **extra)
             except ModelAdapterError as exc:
                 _last_failure[key] = time.monotonic()
                 errors.append(str(exc))

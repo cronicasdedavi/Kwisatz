@@ -28,7 +28,7 @@ class Scripted:
         self.proposals = proposals or []
         self.systems: list[str] = []
 
-    async def chat(self, messages, model=None):
+    async def chat(self, messages, model=None, **_kw):
         system = messages[0]["content"]
         self.systems.append(system)
         if system.startswith("Planeje"):
@@ -93,7 +93,7 @@ def test_agent_resumes_without_repeating_steps(setup, isolated_db):
     use, create, run, get = setup
 
     class Broken(Scripted):
-        async def chat(self, messages, model=None):
+        async def chat(self, messages, model=None, **_kw):
             if messages[0]["content"].startswith("Raciocine"):
                 raise ModelAdapterError("caiu")
             return await super().chat(messages, model)
@@ -134,7 +134,7 @@ def test_cancel_during_agent_step_stops_execution(setup, client, auth_headers, m
 def test_evolve_only_applies_after_approval(setup, client, auth_headers, isolated_db):
     use, create, run, get = setup
     use(Scripted(proposals=[{"titulo": "Citar", "mudanca": "Sempre citar fontes",
-                             "tipo": "estrategia", "evidencia": "https://inventada.example"}]))
+                             "tipo": "estrategia", "fonte": 99}]))
     task_id = create("evolve")
     run()
     task = get(task_id)
@@ -254,10 +254,36 @@ def test_pause_while_model_answers_evolution_is_respected(setup, client, auth_he
     task_id = create("evolve")
 
     class PauseMidway(Scripted):
-        async def chat(self, messages, model=None):
+        async def chat(self, messages, model=None, **_kw):
             client.post(f"/api/v1/tasks/{task_id}/pause", headers=auth_headers)
             return await super().chat(messages, model)
 
     use(PauseMidway(proposals=[{"titulo": "t", "mudanca": "m", "tipo": "estrategia"}]))
     run()
     assert get(task_id)["status"] == "paused"
+
+
+def test_json_mode_search_terms_and_numbered_evidence(setup, monkeypatch):
+    from app.research import search_terms
+
+    assert search_terms("Explique o que é fotossíntese") == "fotossíntese"
+    assert search_terms("Como funciona o TCP?") == "TCP"
+    assert search_terms("Alan Turing") == "Alan Turing"
+
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: real(transport=httpx.MockTransport(handler)))
+    for base in ("http://localhost:11434/v1", "https://api.anthropic.com/v1"):
+        asyncio.run(OpenAICompatibleAdapter(base, "k", "m", 1).chat([], json_mode=True))
+    assert [("response_format" in b) for b in bodies] == [True, False]
+
+    use, create, run, get = setup
+    use(Scripted(proposals=[{"titulo": "t", "mudanca": "m", "tipo": "codigo", "fonte": 1}]))
+    task_id = create("evolve")
+    run()
+    assert get(task_id)["result_json"]["proposals"][0]["evidence"] == "https://exemplo.org/a"
