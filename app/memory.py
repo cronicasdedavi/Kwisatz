@@ -93,5 +93,6 @@ def format_memories_for_prompt(memories: list[Memory]) -> str:
     ]
     for mem in memories:
         inferred = " inferido" if "inferido" in (mem.tags_json or []) else ""
-        lines.append(f"- [{mem.kind}{inferred}] {mem.content}")
+        # uma linha só: conteúdo com quebras não pode se passar por outra memória
+        lines.append(f"- [{mem.kind}{inferred}] {' '.join(mem.content.split())}")
     return "\n".join(lines)

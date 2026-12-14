@@ -13,7 +13,8 @@ _HEADERS = {"User-Agent": "KWISATZ/0.2 (personal-ai-agent)"}
 
 
 def _clean(text: str | None) -> str:
-    return " ".join(unescape(re.sub(r"<[^>]+>", " ", text or "")).split())[:900]
+    plain = unescape(re.sub(r"<[^>]+>", " ", text or "")).replace("<", "‹")  # não fecha <dados>
+    return " ".join(plain.split())[:900]
 
 
 def _wikipedia(data: dict) -> list[tuple[str, str, str]]:

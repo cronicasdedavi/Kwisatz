@@ -39,11 +39,16 @@ def claim_next_task(db: Session) -> Task | None:
     if not task:
         return None
 
-    task.status = "running"
-    task.attempts += 1
-    task.started_at = task.started_at or utcnow()
-    task.updated_at = utcnow()
+    # condicional: um cancelamento feito entre a leitura e aqui não é desfeito
+    claimed = db.execute(
+        update(Task)
+        .where(Task.id == task.id, Task.status == "queued")
+        .values(status="running", attempts=Task.attempts + 1,
+                started_at=task.started_at or utcnow(), updated_at=utcnow())
+    )
     db.commit()
+    if not claimed.rowcount:
+        return None
     db.refresh(task)
     return task
 
@@ -92,6 +97,19 @@ def _is_interrupted(db: Session, task_id: str) -> str | None:
     if fresh and fresh.status in ("paused", "cancelled"):
         return fresh.status
     return None
+
+
+def _finish(db: Session, task: Task, log: ExecutionLog) -> None:
+    """Grava o resultado só se ninguém pausou ou cancelou a tarefa nesse meio-tempo."""
+    task_id = task.id
+    fields = ("status", "result_json", "error", "finished_at", "updated_at")
+    values = {name: getattr(task, name) for name in fields}
+    db.expire(task)  # descarta as alterações do objeto para não saírem sem a condição
+    saved = db.execute(update(Task).where(Task.id == task_id, Task.status.in_(("running", "queued")))
+                       .values(**values))
+    if saved.rowcount:
+        db.add(log)
+    db.commit()
 
 
 async def execute_task(db: Session, task: Task) -> None:
@@ -184,7 +202,9 @@ async def execute_task(db: Session, task: Task) -> None:
             raise ValueError(f"Tipo de tarefa não suportado: {task.type}")
 
         duration_ms = int((time.perf_counter() - started) * 1000)
-        db.add(
+        _finish(
+            db,
+            task,
             ExecutionLog(
                 task_id=task.id,
                 action=f"task_execute:{task.type}",
@@ -195,12 +215,12 @@ async def execute_task(db: Session, task: Task) -> None:
                 attempts=task.attempts,
                 verified=verified,
                 details_json={"source_url": (task.result_json or {}).get("source_url")},
-            )
+            ),
         )
-        db.commit()
     except Interrupted:
         logger.info("Task %s interrompida pelo usuário.", task.id)
     except Exception as exc:
+        db.rollback()  # se o erro veio do banco, a sessão precisa disso para voltar a funcionar
         if _is_interrupted(db, task.id):  # não desfazer pausa/cancelamento
             return
         duration_ms = int((time.perf_counter() - started) * 1000)
@@ -209,7 +229,9 @@ async def execute_task(db: Session, task: Task) -> None:
         if task.status == "failed":
             task.finished_at = utcnow()
         task.updated_at = utcnow()
-        db.add(
+        _finish(
+            db,
+            task,
             ExecutionLog(
                 task_id=task.id,
                 action=f"task_execute:{task.type}",
@@ -219,9 +241,8 @@ async def execute_task(db: Session, task: Task) -> None:
                 error=str(exc),
                 attempts=task.attempts,
                 verified=False,
-            )
+            ),
         )
-        db.commit()
 
 
 def requeue_orphaned_tasks(db: Session) -> None:

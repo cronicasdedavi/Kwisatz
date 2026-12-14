@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.adapters.llm import ModelAdapterError, get_model_adapter, is_cooling
 from app.agent import approve_proposals, log_failed_models, model_stats
-from app.auth import require_auth, verify_token
+from app.auth import check_token, require_auth
 from app.config import get_settings
 from app.db import SessionLocal, get_db
 from app.memory import format_memories_for_prompt, retrieve_relevant_memories, save_memory
@@ -310,6 +310,8 @@ def resume_task(task_id: str, db: Session = Depends(get_db)) -> Task:
     if task.status != "paused":
         raise HTTPException(status_code=409, detail=f"Não é possível retomar tarefa em estado '{task.status}'.")
     task.status = "queued"
+    task.attempts = 0  # pausa voluntária não gasta tentativas
+    task.error = None
     task.updated_at = utcnow()
     db.add(ExecutionLog(task_id=task.id, action="task_resumed", status="queued", verified=True))
     db.commit()
@@ -438,7 +440,8 @@ async def events_ws(websocket: WebSocket) -> None:
         token = await asyncio.wait_for(websocket.receive_text(), timeout=10)
     except (asyncio.TimeoutError, WebSocketDisconnect, KeyError):
         token = None
-    if not verify_token(token):
+    client = websocket.client.host if websocket.client else "?"
+    if not check_token(client, token):
         await websocket.close(code=1008)
         return
     last_marker: str | None = None

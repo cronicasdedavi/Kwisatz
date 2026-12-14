@@ -33,15 +33,25 @@ def require_auth(
         token = x_api_key.strip()
 
     client = request.client.host if request.client else "?"
-    recent = [t for t in _failures.get(client, []) if time.monotonic() - t < WINDOW_SECONDS]
-    if len(recent) >= MAX_FAILURES:
+    allowed = check_token(client, token)
+    if allowed is None:
         raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde um minuto.")
-    if not verify_token(token):
-        if token:
-            _failures[client] = [*recent, time.monotonic()]
+    if not allowed:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token inválido ou ausente.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return token or ""
+
+
+def check_token(client: str, token: str | None) -> bool | None:
+    """Valida contando falhas por IP (HTTP e WebSocket). None = bloqueado."""
+    recent = [t for t in _failures.get(client, []) if time.monotonic() - t < WINDOW_SECONDS]
+    if len(recent) >= MAX_FAILURES:
+        return None
+    if verify_token(token):
+        return True
+    if token:
+        _failures[client] = [*recent, time.monotonic()]
+    return False

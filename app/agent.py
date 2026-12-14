@@ -109,15 +109,20 @@ def _valid_plan(data: dict) -> list[dict]:
     ]
 
 
+def _as_data(text: str) -> str:
+    """Impede que conteúdo externo feche o bloco <dados> e vire instrução."""
+    return text.replace("<", "‹")
+
+
 def _context(done: list[dict]) -> str:
-    return "\n\n".join(f"[{d['tool']}: {d['input']}]\n{d['output'][:3000]}" for d in done)[-6000:]
+    return _as_data("\n\n".join(f"[{d['tool']}: {d['input']}]\n{d['output'][:3000]}" for d in done))[-6000:]
 
 
 async def _run_step(db: Session, task: Task, adapter: ModelAdapter, step: dict, state: dict) -> str:
     if step["tool"] == "pesquisar":
         results, failed = await search(step["input"])
         state["sources"] = sorted(set(state.get("sources", [])) | {r["url"] for r in results})
-        lines = [f"- ({r['source']}) {r['title']}: {r['snippet']} <{r['url']}>" for r in results]
+        lines = [f"- ({r['source']}) {r['title']}: {r['snippet']} ({r['url']})" for r in results]
         if failed:
             lines.append(f"Fontes indisponíveis: {', '.join(failed)}")
         return "\n".join(lines) or "Nenhum resultado."
@@ -132,7 +137,7 @@ async def _verify(db: Session, task: Task, adapter: ModelAdapter, goal: str, ans
         db, task, adapter,
         'Você é um revisor rigoroso. A resposta cumpre o objetivo e se apoia nos dados? '
         'Responda só JSON: {"ok": true|false, "motivo": "..."}',
-        f"Objetivo: {goal}\n<dados>\n{_context(done)}\n</dados>\nResposta:\n<dados>\n{answer[:4000]}\n</dados>",
+        f"Objetivo: {goal}\n<dados>\n{_context(done)}\n</dados>\nResposta:\n<dados>\n{_as_data(answer[:4000])}\n</dados>",
         json_mode=True,
     )
     data = parse_json(reply)
@@ -155,7 +160,7 @@ async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[boo
             '{"ferramenta":"pesquisar","entrada":"Java linguagem"},'
             '{"ferramenta":"raciocinar","entrada":"comparar as duas"}]}'
         )
-        plan = _valid_plan(parse_json(await ask(db, task, adapter, system, f"Objetivo: {goal}\n<dados>\n{lessons}\n</dados>", json_mode=True)))
+        plan = _valid_plan(parse_json(await ask(db, task, adapter, system, f"Objetivo: {goal}\n<dados>\n{_as_data(lessons)}\n</dados>", json_mode=True)))
         state = {
             "goal": goal,
             "plan": plan or [{"tool": "lembrar", "input": goal}, {"tool": "pesquisar", "input": search_terms(goal)}],
