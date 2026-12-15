@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import unicodedata
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.adapters.llm import ModelAdapterError, embed
+from app.config import get_settings
 from app.models import MEMORY_KINDS, Memory, utcnow
 
+# shortcut: corte fixo; cada modelo de embedding tem sua escala, calibrar se vier ruído ou nada
+MIN_SIMILARITY = 0.6
+EMBED_BATCH = 64
+
+logger = logging.getLogger("kwisatz.memory")
 _WORD_RE = re.compile(r"[a-z0-9_]{3,}")
 # palavras que casam com quase tudo e não dizem nada sobre o assunto
 _STOPWORDS = frozenset(
@@ -63,9 +71,50 @@ def save_memory(
     return mem
 
 
-def retrieve_relevant_memories(db: Session, query: str, limit: int = 5) -> list[Memory]:
-    """Rank by keyword overlap (rare words weigh more), importance and recency."""
-    # shortcut: busca lexical em memória; trocar por embeddings/pgvector se passar de ~2000 itens.
+def _cosine(a: list[float], b: list[float]) -> float:
+    norm = math.hypot(*a) * math.hypot(*b)
+    return sum(x * y for x, y in zip(a, b)) / norm if norm and len(a) == len(b) else 0.0
+
+
+async def recall(db: Session, query: str, limit: int = 5) -> list[Memory]:
+    """Recuperação híbrida: palavras + significado. Sem embeddings, fica só nas palavras."""
+    cfg = get_settings()
+    if not cfg.embed_model:
+        return retrieve_relevant_memories(db, query, limit)
+    memories = db.scalars(select(Memory).order_by(Memory.updated_at.desc()).limit(2000)).all()
+    missing = [m for m in memories if (m.embedding_json or {}).get("m") != cfg.embed_model][:EMBED_BATCH]
+    try:
+        vectors = await embed(cfg.embed_base_url, cfg.embed_api_key, cfg.embed_model,
+                              [query[:4000], *(m.content[:4000] for m in missing)])
+    except ModelAdapterError as exc:
+        logger.warning("%s; usando só palavras-chave.", exc)
+        return retrieve_relevant_memories(db, query, limit)
+    for mem, vector in zip(missing, vectors[1:]):
+        # mantém updated_at: gerar o vetor não é uma edição
+        db.execute(update(Memory).where(Memory.id == mem.id).values(
+            embedding_json={"m": cfg.embed_model, "v": vector}, updated_at=Memory.updated_at))
+        mem.embedding_json = {"m": cfg.embed_model, "v": vector}
+    db.commit()
+    similarity = {
+        m.id: _cosine(vectors[0], m.embedding_json["v"])
+        for m in memories
+        if (m.embedding_json or {}).get("m") == cfg.embed_model
+    }
+    return retrieve_relevant_memories(db, query, limit, similarity)
+
+
+def approved_strategies(db: Session, limit: int = 5) -> str:
+    """Estratégias aprovadas pelo usuário valem sempre, não só quando as palavras coincidem."""
+    rows = db.scalars(select(Memory).where(Memory.kind == "procedural").order_by(Memory.updated_at.desc()))
+    return "\n".join([f"- {m.content}" for m in rows if "estrategia" in (m.tags_json or [])][:limit])
+
+
+def retrieve_relevant_memories(
+    db: Session, query: str, limit: int = 5, similarity: dict[str, float] | None = None
+) -> list[Memory]:
+    """Rank by keyword overlap (rare words weigh more), meaning, importance and recency."""
+    # shortcut: busca em memória do processo; trocar por pgvector se passar de ~2000 itens.
+    similarity = similarity or {}
     candidates = list(db.scalars(select(Memory).order_by(Memory.updated_at.desc()).limit(2000)).all())
     if not candidates:
         return []
@@ -77,7 +126,10 @@ def retrieve_relevant_memories(db: Session, query: str, limit: int = 5) -> list[
     for mem, mem_tokens in zip(candidates, tokens):
         overlap = query_tokens & mem_tokens
         score = sum(1.0 + math.log(len(candidates) / frequency[w]) for w in overlap) * 2.0 + mem.importance
-        if overlap or mem.importance >= 0.8:
+        close = similarity.get(mem.id, 0.0)
+        if close >= MIN_SIMILARITY:
+            score += close * 4.0
+        if overlap or close >= MIN_SIMILARITY or mem.importance >= 0.8:
             scored.append((score, mem))
 
     scored.sort(key=lambda item: item[0], reverse=True)  # empate mantém a mais recente antes

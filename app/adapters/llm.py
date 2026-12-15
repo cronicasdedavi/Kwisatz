@@ -119,6 +119,24 @@ class OpenAICompatibleAdapter:
         )
 
 
+async def embed(base_url: str, api_key: str, model: str, texts: list[str]) -> list[list[float]]:
+    """Vetores pela API compatível com OpenAI (`/embeddings`), ex.: Ollama."""
+    parts = urlsplit(base_url)
+    if parts.scheme != "https" and not _is_local_host(parts.hostname or ""):
+        raise ModelAdapterError("Endpoint remoto sem HTTPS recusado.")
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(f"{base_url.rstrip('/')}/embeddings", json={"model": model, "input": texts},
+                                     headers={"Authorization": f"Bearer {api_key}"})
+        resp.raise_for_status()
+        vectors = [item["embedding"] for item in resp.json()["data"]]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise ModelAdapterError(f"Falha ao gerar embeddings: {type(exc).__name__}") from exc
+    if len(vectors) != len(texts):
+        raise ModelAdapterError("Resposta de embeddings incompleta.")
+    return vectors
+
+
 class ModelRouter:
     """Routes chat requests to primary adapter and falls back safely on errors."""
 

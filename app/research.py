@@ -12,8 +12,8 @@ import httpx
 _HEADERS = {"User-Agent": "KWISATZ/0.2 (personal-ai-agent)"}
 
 
-def _clean(text: str | None) -> str:
-    return " ".join(unescape(re.sub(r"<[^>]+>", " ", text or "")).split())[:900]
+def _clean(text: str | None, limit: int = 900) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", text or "")).split())[:limit]
 
 
 def _wikipedia(data: dict) -> list[tuple[str, str, str]]:

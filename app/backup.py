@@ -26,7 +26,7 @@ def export_backup(db: Session, output_path: Path) -> dict:
     logs = db.scalars(select(ExecutionLog).order_by(ExecutionLog.created_at)).all()
 
     payload = {
-        "schema_version": "0002_memories",
+        "schema_version": "0003_memory_embeddings",
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "conversations": [
             {

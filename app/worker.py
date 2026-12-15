@@ -112,7 +112,7 @@ async def execute_task(db: Session, task: Task) -> None:
 
             settings = get_settings()
             summary_text = ""
-            if settings.llm_api_key and wiki["extract"]:
+            if (settings.llm_api_key or settings.extra_providers) and wiki["extract"]:
                 try:
                     adapter = get_model_adapter(settings)
                     llm_resp = await adapter.chat(
@@ -199,8 +199,11 @@ async def execute_task(db: Session, task: Task) -> None:
         )
         db.commit()
     except Interrupted:
+        task.attempts = max(0, task.attempts - 1)  # pausar não gasta tentativa
+        db.commit()
         logger.info("Task %s interrompida pelo usuário.", task.id)
     except Exception as exc:
+        db.rollback()  # se o erro veio do banco, a sessão precisa disso para registrar a falha
         if _is_interrupted(db, task.id):  # não desfazer pausa/cancelamento
             return
         duration_ms = int((time.perf_counter() - started) * 1000)

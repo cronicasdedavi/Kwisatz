@@ -15,7 +15,13 @@ from app.agent import approve_proposals, log_failed_models, model_stats
 from app.auth import require_auth, verify_token
 from app.config import get_settings
 from app.db import SessionLocal, get_db
-from app.memory import format_memories_for_prompt, retrieve_relevant_memories, save_memory
+from app.memory import (
+    approved_strategies,
+    format_memories_for_prompt,
+    recall,
+    retrieve_relevant_memories,
+    save_memory,
+)
 from app.models import Conversation, ExecutionLog, Memory, Message, Task, utcnow
 from app.schemas import (
     ChatExchangeOut,
@@ -162,20 +168,23 @@ async def send_message(
                 assistant_message=MessageOut.model_validate(assistant_msg),
             )
 
-    memories = retrieve_relevant_memories(db, body.content, limit=5)
-    memory_block = format_memories_for_prompt(memories)
-
     history = db.scalars(
         select(Message)
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.created_at.desc())
         .limit(HISTORY_LIMIT)
     ).all()[::-1]
+    # a pergunta anterior entra na busca: "e quanto ele custa?" sozinho não diz o assunto
+    asked = [m.content for m in history if m.role == "user"][-2:]
+    memories = await recall(db, "\n".join(asked), limit=5)
+    memory_block = format_memories_for_prompt(memories)
     system_prompt = (
         "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
         "Responda de forma clara, honesta e objetiva. "
         "Nunca invente fatos, execuções ou fontes."
     )
+    if strategies := approved_strategies(db):
+        system_prompt = f"{system_prompt}\n\nEstratégias aprovadas pelo usuário:\n{strategies}"
     if memory_block:
         system_prompt = f"{system_prompt}\n\n{memory_block}"
 
@@ -351,6 +360,7 @@ def update_memory(memory_id: str, body: MemoryUpdate, db: Session = Depends(get_
     if not mem:
         raise HTTPException(status_code=404, detail="Memória não encontrada.")
     mem.content = body.content.strip()
+    mem.embedding_json = None  # o vetor era do texto antigo
     mem.tags_json = [t for t in (mem.tags_json or []) if t != "inferido"]  # o usuário confirmou/corrigiu
     mem.updated_at = utcnow()
     db.commit()

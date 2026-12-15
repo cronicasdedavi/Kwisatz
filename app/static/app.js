@@ -87,6 +87,9 @@ async function loadTasks() {
         <div class="small">Tipo: ${escapeHtml(t.type)} · Tentativas: ${t.attempts}/${t.max_attempts}</div>
         ${t.result_json?.progress ? `<div class="small">Andamento: ${escapeHtml(t.result_json.progress)}</div>` : ""}
         ${summary ? `<div><span style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(summary)}</span></div>` : ""}
+        ${Object.keys(t.result_json?.files || {})
+          .map((name) => `<button class="secondary" data-task="${t.id}" data-file="${escapeHtml(name)}" onclick="downloadFile(this)">Baixar ${escapeHtml(name)}</button>`)
+          .join("")}
         ${source ? `<div class="small">Fonte: ${escapeHtml(source)}</div>` : ""}
         ${t.error ? `<div class="small badge err">Erro: ${escapeHtml(t.error)}</div>` : ""}
         <div class="actions">
@@ -98,6 +101,16 @@ async function loadTasks() {
       </div>`;
     })
     .join("");
+}
+
+async function downloadFile(button) {
+  const task = await api(`/api/v1/tasks/${button.dataset.task}`);
+  const link = document.createElement("a");
+  // sempre texto puro: um .html gerado pelo modelo não pode abrir na origem do app
+  link.href = URL.createObjectURL(new Blob([task.result_json.files[button.dataset.file]], { type: "text/plain" }));
+  link.download = button.dataset.file;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 async function loadModels() {

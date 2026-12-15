@@ -13,10 +13,10 @@ Para mudar o uso no celular, edite `KWISATZ_CELULAR` (1 ou 0) no `.env` dessa pa
 
 ## Agente, modelos e evolução
 
-- **Tarefas > Agente:** planeja, pesquisa (Wikipedia, Hacker News, GitHub), responde e revisa a própria resposta. Se a revisão reprovar, a tarefa fica como `failed`, com o motivo. A revisão é feita por um modelo e pode errar.
+- **Tarefas > Agente:** planeja e executa passos (pesquisa na Wikipedia, Hacker News e GitHub, leitura de páginas, cálculo, memória e criação de arquivos para baixar), responde e revisa a própria resposta. Se reprovar, planeja os passos que faltam uma vez. Ele não executa código nem comandos. Se a revisão reprovar, a tarefa fica como `failed`, com o motivo. A revisão é feita por um modelo e pode errar.
 - **Tarefas > Evolução:** analisa falhas, pesquisa e **propõe** melhorias. Nada é aplicado sem você aprovar. Só regras de estratégia são aplicadas (viram memória, que você pode excluir); o programa **não altera o próprio código**.
 - **Modelos:** o principal é o do `.env`; veja os provedores extras em `.env.example` (copie as linhas para `%LOCALAPPDATA%\\KWISATZ\\.env`). Modelos que falharam há pouco vão para o fim da fila.
-- **Limites:** memória por palavras-chave (sem embeddings); chaves ficam em texto no `.env`; acesso pela rede sem HTTPS.
+- **Limites:** memória por palavras-chave, e também por significado se `KWISATZ_EMBED_MODEL` estiver definido (no Ollama: `ollama pull nomic-embed-text`); chaves ficam em texto no `.env`; acesso pela rede sem HTTPS.
 
 ## Windows, pelo código-fonte
 

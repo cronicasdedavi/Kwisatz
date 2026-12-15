@@ -123,5 +123,6 @@ class Memory(Base):
         nullable=True,
     )
     importance: Mapped[float] = mapped_column(Float, default=0.5)
+    embedding_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # cache: {"m": modelo, "v": vetor}
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

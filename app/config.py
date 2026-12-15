@@ -24,6 +24,9 @@ class Settings:
     worker_poll_interval: float
     extra_providers: tuple[tuple[str, str, str, str], ...] = ()  # (nome, url, chave, modelo)
     evolve_hours: float = 0.0
+    embed_model: str = ""  # vazio = memória só por palavras
+    embed_base_url: str = ""
+    embed_api_key: str = ""
 
 
 def _extra_providers() -> tuple[tuple[str, str, str, str], ...]:
@@ -71,4 +74,7 @@ def get_settings() -> Settings:
         worker_poll_interval=float(os.getenv("WORKER_POLL_INTERVAL", "1.5")),
         extra_providers=_extra_providers(),
         evolve_hours=float(os.getenv("KWISATZ_EVOLVE_HOURS") or 0),
+        embed_model=os.getenv("KWISATZ_EMBED_MODEL", ""),
+        embed_base_url=os.getenv("KWISATZ_EMBED_URL") or "http://localhost:11434/v1",
+        embed_api_key=os.getenv("KWISATZ_EMBED_API_KEY") or "ollama",
     )
