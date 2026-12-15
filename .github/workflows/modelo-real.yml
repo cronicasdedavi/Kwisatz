@@ -30,5 +30,6 @@ jobs:
           pip install -q httpx==0.28.1
           ok=1
           python scripts/prova_real.py http://localhost:8000 "$(grep TOKEN .env | cut -d= -f2)" || ok=0
+          python -c "import sqlite3; n = sqlite3.connect('kwisatz.db').execute('select count(*) from memories where embedding_json like \'%\\\"v\\\"%\'').fetchone()[0]; print('VETORES:', n); assert n" || ok=0
           grep -E "ERROR|Traceback|WARNING" app.log | head -20 || true
           test $ok = 1
