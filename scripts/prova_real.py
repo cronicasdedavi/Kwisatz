@@ -34,7 +34,8 @@ reply = answer["assistant_message"]["content"]
 print("CHAT:", reply[:300])
 assert "python" in reply.lower(), "o modelo não usou a memória"
 
-for kind, payload in (("agent", {"goal": "Explique o que é fotossíntese"}), ("evolve", {})):
+CALC = {"goal": "Calcule 1234 * 5678 e depois crie o arquivo conta.txt com o resultado"}
+for kind, payload in (("agent", {"goal": "Explique o que é fotossíntese"}), ("agent", CALC), ("evolve", {})):
     started = time.time()
     task = wait(post("/tasks", type=kind, title=kind, payload=payload)["id"])
     result = task["result_json"] or {}
@@ -42,6 +43,8 @@ for kind, payload in (("agent", {"goal": "Explique o que é fotossíntese"}), ("
     print("plano:", [s["tool"] for s in result.get("plan", [])], "| plano padrão:", result.get("default_plan"))
     print("fontes:", result.get("sources", [])[:4])
     print(str(result.get("summary", ""))[:1500])
+    print("passos:", [(d["tool"], d["output"][:80]) for d in result.get("done", [])])
+    print("arquivos:", list(result.get("files", {})))
     assert result.get("summary"), f"{kind} não produziu resultado"
 
 print("\nMODELOS:", api.get("/models").json()["stats"])

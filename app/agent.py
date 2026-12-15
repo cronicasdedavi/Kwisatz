@@ -187,10 +187,10 @@ async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[boo
     tools = "; ".join(f"{name}: {what}" for name, what in TOOLS.items())
     planner = (
         f"Planeje em até {MAX_STEPS} passos. Ferramentas: {tools}. Responda só JSON, sem explicação. "
-        'Exemplo para o objetivo "comparar Python e Java": '
-        '{"passos":[{"ferramenta":"pesquisar","entrada":"Python linguagem"},'
-        '{"ferramenta":"pesquisar","entrada":"Java linguagem"},'
-        '{"ferramenta":"raciocinar","entrada":"comparar as duas"}]}'
+        'Exemplo para o objetivo "explicar juros compostos e calcular 100 a 10% por 2 anos": '
+        '{"passos":[{"ferramenta":"pesquisar","entrada":"juros compostos"},'
+        '{"ferramenta":"calcular","entrada":"100*1.10**2"},'
+        '{"ferramenta":"raciocinar","entrada":"explicar com o resultado"}]}'
         f"{rules}"
     )
     if not state.get("plan"):
