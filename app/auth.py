@@ -37,8 +37,7 @@ def require_auth(
     if len(recent) >= MAX_FAILURES:
         raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde um minuto.")
     if not verify_token(token):
-        if token:
-            _failures[client] = [*recent, time.monotonic()]
+        _failures[client] = [*recent, time.monotonic()]
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token inválido ou ausente.",

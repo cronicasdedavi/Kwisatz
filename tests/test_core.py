@@ -219,6 +219,12 @@ def test_brute_force_is_throttled_and_headers_set(client, auth_headers):
     wrong = {"Authorization": "Bearer errado"}
     codes = [client.get("/api/v1/tasks", headers=wrong).status_code for _ in range(11)]
     assert codes == [401] * 10 + [429]
+
+    # Requests without credentials also count, preventing an unthrottled auth flood.
+    from app import auth
+    auth._failures.clear()
+    missing = [client.get("/api/v1/tasks").status_code for _ in range(11)]
+    assert missing == [401] * 10 + [429]
     assert client.get("/health").headers["x-frame-options"] == "DENY"
 
 
