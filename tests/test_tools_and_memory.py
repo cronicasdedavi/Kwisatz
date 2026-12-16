@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -107,3 +108,21 @@ def test_approved_strategies_always_apply(isolated_db):
     with isolated_db() as db:
         save_memory(db, "Estratégia aprovada: citar fontes", kind="procedural", tags=["estrategia"])
         assert "citar fontes" in approved_strategies(db)
+
+
+def test_page_parsing_is_linear_and_nat64_is_blocked():
+    started = time.perf_counter()
+    tools._visible_text("<script " * 60_000)
+    tools._visible_text("<script>" * 60_000)
+    assert time.perf_counter() - started < 3
+    assert tools._visible_text("<p>a &amp; b</p><style>x</style>") == "a & b"
+    assert asyncio.run(tools._is_public("http://[64:ff9b::7f00:1]/")) is False
+
+
+def test_resume_restores_attempts_and_unknown_task_type_is_rejected(client, auth_headers, isolated_db):
+    assert client.post("/api/v1/tasks", json={"title": "x", "type": "shell"}, headers=auth_headers).status_code == 422
+    task_id = client.post("/api/v1/tasks", json={"title": "x"}, headers=auth_headers).json()["id"]
+    with isolated_db() as db:
+        worker.claim_next_task(db)
+    client.post(f"/api/v1/tasks/{task_id}/pause", headers=auth_headers)
+    assert client.post(f"/api/v1/tasks/{task_id}/resume", headers=auth_headers).json()["attempts"] == 0

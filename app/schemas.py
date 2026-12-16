@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -40,7 +40,7 @@ class ChatExchangeOut(BaseModel):
 
 
 class TaskCreate(BaseModel):
-    type: str = Field(default="research_topic", max_length=64)
+    type: Literal["research_topic", "agent", "evolve"] = "research_topic"
     title: str = Field(min_length=1, max_length=240)
     payload: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, max_length=128)

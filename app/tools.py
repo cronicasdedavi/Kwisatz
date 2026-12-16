@@ -7,15 +7,17 @@ import asyncio
 import ipaddress
 import math
 import operator
-import re
 import socket
+from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from app.research import _HEADERS, _clean
+from app.research import _HEADERS
 
 MAX_PAGE_BYTES = 500_000
+# NAT64: o IPv4 vem embutido, inclusive o da própria máquina, e is_global o aceita
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _OPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
     ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
@@ -55,9 +57,38 @@ async def _is_public(url: str) -> bool:
         return False
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, None, type=socket.SOCK_STREAM)
-        return all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+        ips = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in infos]
+        return all(ip.is_global and ip not in _NAT64 for ip in ips)
     except (OSError, ValueError):
         return False
+
+
+class _Text(HTMLParser):
+    """Só o texto visível. Uma regex aqui travava por minutos com muitos <script> sem fechamento."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self._hidden = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript"):
+            self._hidden = tag
+
+    def handle_endtag(self, tag):
+        if tag == self._hidden:
+            self._hidden = None
+
+    def handle_data(self, data):
+        if not self._hidden:
+            self.parts.append(data)
+
+
+def _visible_text(html: str) -> str:
+    parser = _Text()
+    parser.feed(html)
+    parser.close()
+    return " ".join(" ".join(parser.parts).split())[:3000]
 
 
 async def read_page(url: str) -> str:
@@ -83,8 +114,9 @@ async def read_page(url: str) -> str:
                         if len(body) >= MAX_PAGE_BYTES:
                             break
                     text = body[:MAX_PAGE_BYTES].decode(resp.encoding or "utf-8", "replace")
-                    text = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", text)
-                    return f"<{url}>\n{_clean(text, 3000)}"
+                    if "html" in kind:
+                        text = _visible_text(text)
+                    return f"<{url}>\n{text[:3000]}"
             return "Redirecionamentos demais."
     except (httpx.HTTPError, LookupError) as exc:
         return f"Não foi possível ler a página: {exc}"

@@ -319,6 +319,8 @@ def resume_task(task_id: str, db: Session = Depends(get_db)) -> Task:
     if task.status != "paused":
         raise HTTPException(status_code=409, detail=f"Não é possível retomar tarefa em estado '{task.status}'.")
     task.status = "queued"
+    task.attempts = 0  # pausar não gasta tentativa
+    task.error = None
     task.updated_at = utcnow()
     db.add(ExecutionLog(task_id=task.id, action="task_resumed", status="queued", verified=True))
     db.commit()

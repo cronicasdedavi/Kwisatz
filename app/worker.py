@@ -199,8 +199,6 @@ async def execute_task(db: Session, task: Task) -> None:
         )
         db.commit()
     except Interrupted:
-        task.attempts = max(0, task.attempts - 1)  # pausar não gasta tentativa
-        db.commit()
         logger.info("Task %s interrompida pelo usuário.", task.id)
     except Exception as exc:
         db.rollback()  # se o erro veio do banco, a sessão precisa disso para registrar a falha
