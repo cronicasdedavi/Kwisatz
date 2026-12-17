@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import time
 from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -42,6 +44,7 @@ from app.schemas import (
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # shortcut: corte por nº de mensagens; trocar por contagem de tokens se o contexto ainda estourar.
 HISTORY_LIMIT = 20
+HISTORY_CHARS = 8000
 
 app = FastAPI(title="KWISATZ Core", version="0.1.0")
 
@@ -111,6 +114,91 @@ def list_messages(conversation_id: str, db: Session = Depends(get_db)) -> list[M
     )
 
 
+def _save_reply(db: Session, conversation_id: str, content: str, model: str, **log) -> Message:
+    message = Message(conversation_id=conversation_id, role="assistant", content=content, model=model)
+    db.add(message)
+    if conv := db.get(Conversation, conversation_id):
+        conv.updated_at = utcnow()
+    db.add(ExecutionLog(conversation_id=conversation_id, model=model, status="completed",
+                        verified=bool(content.strip()), **log))
+    db.commit()
+    db.refresh(message)
+    return message
+
+
+def _record_failure(db: Session, conversation_id: str, user_id: str, model: str | None,
+                    exc: ModelAdapterError) -> None:
+    log_failed_models(db, exc.failed_models, conversation_id=conversation_id)
+    # sem resposta, a pergunta sai do histórico: reenviar não a duplica (a tela devolve o texto)
+    if message := db.get(Message, user_id):
+        db.delete(message)
+    db.add(ExecutionLog(conversation_id=conversation_id, action="chat_completion", model=model,
+                        status="failed", error=str(exc), attempts=1, verified=False))
+    db.commit()
+
+
+async def _prepare_chat(db: Session, conversation_id: str, content: str):
+    """Grava a pergunta. Devolve (pergunta, resposta pronta, prompt, nº de memórias)."""
+    conv = db.get(Conversation, conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada.")
+
+    if conv.title in ("Nova conversa", "Conversa inicial") and not content.startswith("/"):
+        conv.title = " ".join(content.split())[:60] or conv.title
+
+    user_msg = Message(conversation_id=conversation_id, role="user", content=content)
+    db.add(user_msg)
+    conv.updated_at = utcnow()
+    db.commit()
+    db.refresh(user_msg)
+
+    if content.strip().lower().startswith("/lembrar "):
+        fact = content.strip()[9:].strip()
+        if fact:
+            mem = save_memory(db, content=fact, kind="semantic",
+                              source_conversation_id=conversation_id, importance=0.85)
+            reply = _save_reply(db, conversation_id, f"Memória salva (id={mem.id[:8]}): {mem.content}",
+                                "kwisatz-memory", action="memory_save", duration_ms=0, attempts=1,
+                                details_json={"memory_id": mem.id})
+            return user_msg, reply, [], 0
+
+    history = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at.desc())
+        .limit(HISTORY_LIMIT)
+    ).all()
+    # conversa longa pesa em modelo local: fica o que cabe, sempre com a pergunta atual
+    kept, size = [], 0
+    for message in history:
+        size += len(message.content)
+        if kept and size > HISTORY_CHARS:
+            break
+        kept.append(message)
+    kept.reverse()
+    # a pergunta anterior entra na busca: "e quanto ele custa?" sozinho não diz o assunto
+    asked = [m.content for m in kept if m.role == "user"][-2:]
+    memories = await recall(db, "\n".join(asked), limit=5)
+    system_prompt = (
+        "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
+        "Responda de forma clara, honesta e objetiva; a pergunta simples, em poucas frases. "
+        f"Nunca invente fatos, execuções ou fontes. {today()}"
+    )
+    if strategies := approved_strategies(db):
+        system_prompt = f"{system_prompt}\n\nEstratégias aprovadas pelo usuário:\n{strategies}"
+    prompt = [{"role": "system", "content": system_prompt},
+              *[{"role": m.role, "content": m.content} for m in kept]]
+    if block := format_memories_for_prompt(memories):
+        # no fim, não no sistema: o modelo local reaproveita o começo que não mudou
+        prompt[-1]["content"] = f"{block}\n\nMensagem do usuário:\n{prompt[-1]['content']}"
+    return user_msg, None, prompt, len(memories)
+
+
+def _exchange(user_msg: Message, reply: Message) -> ChatExchangeOut:
+    return ChatExchangeOut(user_message=MessageOut.model_validate(user_msg),
+                           assistant_message=MessageOut.model_validate(reply))
+
+
 @app.post(
     "/api/v1/conversations/{conversation_id}/messages",
     response_model=ChatExchangeOut,
@@ -121,132 +209,66 @@ async def send_message(
     body: MessageCreate,
     db: Session = Depends(get_db),
 ) -> ChatExchangeOut:
-    conv = db.get(Conversation, conversation_id)
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversa não encontrada.")
-
-    if conv.title in ("Nova conversa", "Conversa inicial") and not body.content.startswith("/"):
-        conv.title = " ".join(body.content.split())[:60] or conv.title
-
-    user_msg = Message(conversation_id=conversation_id, role="user", content=body.content)
-    db.add(user_msg)
-    conv.updated_at = utcnow()
-    db.commit()
-    db.refresh(user_msg)
-
-    if body.content.strip().lower().startswith("/lembrar "):
-        fact = body.content.strip()[9:].strip()
-        if fact:
-            mem = save_memory(
-                db,
-                content=fact,
-                kind="semantic",
-                source_conversation_id=conversation_id,
-                importance=0.85,
-            )
-            assistant_msg = Message(
-                conversation_id=conversation_id,
-                role="assistant",
-                content=f"Memória salva (id={mem.id[:8]}): {mem.content}",
-                model="kwisatz-memory",
-            )
-            db.add(assistant_msg)
-            db.add(
-                ExecutionLog(
-                    conversation_id=conversation_id,
-                    action="memory_save",
-                    model="kwisatz-memory",
-                    duration_ms=0,
-                    status="completed",
-                    attempts=1,
-                    verified=True,
-                    details_json={"memory_id": mem.id},
-                )
-            )
-            db.commit()
-            db.refresh(assistant_msg)
-            return ChatExchangeOut(
-                user_message=MessageOut.model_validate(user_msg),
-                assistant_message=MessageOut.model_validate(assistant_msg),
-            )
-
-    history = db.scalars(
-        select(Message)
-        .where(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at.desc())
-        .limit(HISTORY_LIMIT)
-    ).all()[::-1]
-    # a pergunta anterior entra na busca: "e quanto ele custa?" sozinho não diz o assunto
-    asked = [m.content for m in history if m.role == "user"][-2:]
-    memories = await recall(db, "\n".join(asked), limit=5)
-    memory_block = format_memories_for_prompt(memories)
-    system_prompt = (
-        "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
-        "Responda de forma clara, honesta e objetiva. "
-        f"Nunca invente fatos, execuções ou fontes. {today()}"
-    )
-    if strategies := approved_strategies(db):
-        system_prompt = f"{system_prompt}\n\nEstratégias aprovadas pelo usuário:\n{strategies}"
-    if memory_block:
-        system_prompt = f"{system_prompt}\n\n{memory_block}"
-
-    prompt_messages = [
-        {"role": "system", "content": system_prompt},
-        *[{"role": m.role, "content": m.content} for m in history],
-    ]
-
+    user_msg, ready, prompt, used = await _prepare_chat(db, conversation_id, body.content)
+    if ready:
+        return _exchange(user_msg, ready)
     try:
         adapter = get_model_adapter()  # LLM_PROVIDER errado vira 502 com motivo, não 500
-        llm_resp = await adapter.chat(prompt_messages, model=body.model)
+        llm_resp = await adapter.chat(prompt, model=body.model)
     except ModelAdapterError as exc:
-        log_failed_models(db, exc.failed_models, conversation_id=conversation_id)
-        db.add(
-            ExecutionLog(
-                conversation_id=conversation_id,
-                action="chat_completion",
-                model=body.model,
-                duration_ms=0,
-                status="failed",
-                error=str(exc),
-                attempts=1,
-                verified=False,
-            )
-        )
-        db.commit()
+        _record_failure(db, conversation_id, user_msg.id, body.model, exc)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     log_failed_models(db, llm_resp.failed_models, conversation_id=conversation_id)
-    assistant_msg = Message(
-        conversation_id=conversation_id,
-        role="assistant",
-        content=llm_resp.content,
-        model=llm_resp.model,
+    reply = _save_reply(
+        db, conversation_id, llm_resp.content, llm_resp.model, action="chat_completion",
+        duration_ms=llm_resp.duration_ms, cost_usd=llm_resp.cost_usd, attempts=llm_resp.attempts,
+        details_json={"usage": llm_resp.usage, "fallback_used": llm_resp.fallback_used, "memories_used": used},
     )
-    db.add(assistant_msg)
-    conv.updated_at = utcnow()
-    db.add(
-        ExecutionLog(
-            conversation_id=conversation_id,
-            action="chat_completion",
-            model=llm_resp.model,
-            duration_ms=llm_resp.duration_ms,
-            cost_usd=llm_resp.cost_usd,
-            status="completed",
-            attempts=llm_resp.attempts,
-            verified=bool(llm_resp.content.strip()),
-            details_json={
-                "usage": llm_resp.usage,
-                "fallback_used": llm_resp.fallback_used,
-                "memories_used": len(memories),
-            },
-        )
-    )
-    db.commit()
-    db.refresh(assistant_msg)
-    return ChatExchangeOut(
-        user_message=MessageOut.model_validate(user_msg),
-        assistant_message=MessageOut.model_validate(assistant_msg),
-    )
+    return _exchange(user_msg, reply)
+
+
+@app.post("/api/v1/conversations/{conversation_id}/stream", dependencies=[Depends(require_auth)])
+async def stream_message(conversation_id: str, body: MessageCreate, db: Session = Depends(get_db)):
+    """Igual a /messages, mas entrega o texto enquanto o modelo escreve (uma linha JSON por pedaço)."""
+    user_msg, ready, prompt, used = await _prepare_chat(db, conversation_id, body.content)
+    user_id = user_msg.id
+
+    def line(**data) -> str:
+        return json.dumps(data, ensure_ascii=False) + "\n"
+
+    async def events():
+        if ready:
+            yield line(text=ready.content)
+            return
+        parts: list[str] = []
+        info: dict = {}
+        error = None
+        started = time.perf_counter()
+        first_ms = None
+        # sessão própria: a da requisição é fechada antes de a resposta terminar de sair
+        with SessionLocal() as own:
+            try:
+                adapter = get_model_adapter()
+                async for piece in adapter.stream(prompt, info, model=body.model):
+                    first_ms = first_ms or int((time.perf_counter() - started) * 1000)
+                    parts.append(piece)
+                    yield line(text=piece)
+            except ModelAdapterError as exc:
+                error = exc
+                yield line(error=str(exc))
+            finally:  # vale também se o navegador fechar no meio
+                if parts:
+                    log_failed_models(own, info.get("failed_models", ()), conversation_id=conversation_id)
+                    _save_reply(own, conversation_id, "".join(parts), info.get("model"), action="chat_completion",
+                                duration_ms=int((time.perf_counter() - started) * 1000),
+                                attempts=info.get("attempts", 1),
+                                details_json={"first_token_ms": first_ms, "memories_used": used,
+                                              "interrupted": error is not None})
+                elif error:
+                    _record_failure(own, conversation_id, user_id, body.model, error)
+
+    return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
 @app.get("/api/v1/tasks", response_model=list[TaskOut], dependencies=[Depends(require_auth)])

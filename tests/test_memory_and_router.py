@@ -57,7 +57,7 @@ def test_memory_crud_and_chat_injection(client, auth_headers, monkeypatch: pytes
     )
     assert chat_resp.status_code == 200
     assert captured_prompts
-    system_msg = captured_prompts[0][0]["content"]
+    system_msg = captured_prompts[0][-1]["content"]  # memória vai junto da pergunta, no fim
     assert "respostas diretas em português" in system_msg
 
     # Export endpoint includes memories

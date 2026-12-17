@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -61,7 +63,8 @@ class OpenAICompatibleAdapter:
         self._default_model = default_model
         self._timeout = timeout
 
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+    def _request(self, messages, model: str | None) -> tuple[str, str, dict, dict]:
+        """Valida a configuração e devolve (modelo, url, cabeçalhos, corpo)."""
         if not self._base_url:
             raise ModelAdapterError("LLM_BASE_URL não configurado.")
         if not self._api_key:
@@ -81,7 +84,40 @@ class OpenAICompatibleAdapter:
             "model": chosen_model,
             "messages": messages,
         }
+        return chosen_model, url, headers, payload
 
+    def _http_error(self, model: str, status: int, text: str) -> ModelAdapterError:
+        return ModelAdapterError(
+            f"Provedor ({model}) retornou HTTP {status}: {text.replace(self._api_key, '***')[:300]}")
+
+    async def stream(self, messages: list[dict[str, str]], model: str | None = None) -> AsyncIterator[str]:
+        """Devolve o texto aos pedaços, assim que o modelo escreve (SSE do formato OpenAI)."""
+        chosen_model, url, headers, payload = self._request(messages, model)
+        got = False
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                async with client.stream("POST", url, json={**payload, "stream": True}, headers=headers) as resp:
+                    if resp.status_code >= 400:
+                        text = (await resp.aread()).decode("utf-8", "replace")
+                        raise self._http_error(chosen_model, resp.status_code, text)
+                    async for line in resp.aiter_lines():
+                        data = line.removeprefix("data:").strip()
+                        if not line.startswith("data:") or data == "[DONE]":
+                            continue
+                        try:
+                            piece = json.loads(data)["choices"][0]["delta"].get("content")
+                        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                            continue  # linha de controle ou de uso, sem texto
+                        if piece:
+                            got = True
+                            yield piece
+        except httpx.HTTPError as exc:
+            raise ModelAdapterError(f"Falha de rede ao chamar modelo '{chosen_model}': {exc}") from exc
+        if not got:
+            raise ModelAdapterError(f"Resposta do modelo '{chosen_model}' sem conteúdo válido.")
+
+    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+        chosen_model, url, headers, payload = self._request(messages, model)
         started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -92,10 +128,7 @@ class OpenAICompatibleAdapter:
         duration_ms = int((time.perf_counter() - started) * 1000)
 
         if resp.status_code >= 400:
-            raise ModelAdapterError(
-                f"Provedor ({chosen_model}) retornou HTTP {resp.status_code}: "
-                f"{resp.text.replace(self._api_key, '***')[:300]}"
-            )
+            raise self._http_error(chosen_model, resp.status_code, resp.text)
 
         try:
             data = resp.json()
@@ -143,14 +176,48 @@ class ModelRouter:
     def __init__(self, routes: list[tuple[ModelAdapter, str]]) -> None:
         self._routes = routes
 
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
-        errors: list[str] = []
-        failed: list[str] = []
+    def _ordered(self, model: str | None) -> list[tuple[ModelAdapter, str]]:
         candidates = list(self._routes)
         if model:
             candidates = [(candidates[0][0], model), *candidates]
         # ordenação estável: rotas que falharam há pouco vão para o fim
         candidates.sort(key=lambda r: is_cooling(getattr(r[0], "_base_url", str(id(r[0]))), r[1]))
+        return candidates
+
+    async def stream(self, messages: list[dict[str, str]], info: dict, model: str | None = None) -> AsyncIterator[str]:
+        """Como chat(), aos pedaços. Só troca de rota antes do primeiro pedaço chegar.
+
+        Preenche info com model, attempts e failed_models.
+        """
+        errors: list[str] = []
+        failed: list[str] = []
+        for idx, (adapter, candidate_model) in enumerate(self._ordered(model), start=1):
+            key = (getattr(adapter, "_base_url", str(id(adapter))), candidate_model)
+            info.update(model=candidate_model, attempts=idx, failed_models=tuple(failed))
+            started = False
+            try:
+                async for piece in adapter.stream(messages, model=candidate_model):
+                    started = True
+                    yield piece
+            except ModelAdapterError as exc:
+                _last_failure[key] = time.monotonic()
+                errors.append(str(exc))
+                failed.append(candidate_model)
+                if started:  # trocar de modelo agora misturaria duas respostas
+                    info["failed_models"] = tuple(failed)
+                    raise
+                continue
+            _last_failure.pop(key, None)
+            return
+        error = ModelAdapterError(" | ".join(errors) or "Nenhum modelo disponível.")
+        error.failed_models = tuple(failed)
+        info["failed_models"] = ()  # quem registra é o erro
+        raise error
+
+    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
+        errors: list[str] = []
+        failed: list[str] = []
+        candidates = self._ordered(model)
 
         for idx, (adapter, candidate_model) in enumerate(candidates, start=1):
             key = (getattr(adapter, "_base_url", str(id(adapter))), candidate_model)

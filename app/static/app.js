@@ -301,6 +301,36 @@ document.getElementById("delete-conversation-btn").addEventListener("click", asy
   }
 });
 
+// escreve a resposta na tela conforme chega: uma linha JSON por pedaço
+async function streamReply(content, target) {
+  const resp = await fetch(`/api/v1/conversations/${activeConversationId}/stream`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${getToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throw new Error(typeof err.detail === "string" ? err.detail : `HTTP ${resp.status}`);
+  }
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  const box = document.getElementById("messages-list");
+  let buffer = "";
+  let answer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.error) throw new Error(event.error);
+      answer += event.text;
+      target.textContent = answer;
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+}
+
 document.getElementById("chat-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = document.getElementById("chat-input");
@@ -317,10 +347,7 @@ document.getElementById("chat-form").addEventListener("submit", async (e) => {
   );
   box.scrollTop = box.scrollHeight;
   try {
-    await api(`/api/v1/conversations/${activeConversationId}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content }),
-    });
+    await streamReply(content, box.lastElementChild);
   } catch (err) {
     input.value = content;
     alert(`Erro no chat: ${err.message}`);
