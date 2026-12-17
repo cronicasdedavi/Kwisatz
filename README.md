@@ -11,7 +11,7 @@ O KWISATZ é um agente pessoal de IA em desenvolvimento. A arquitetura do projet
 - O agente recebe uma tarefa, planeja etapas e executa as ferramentas disponíveis para aquela tarefa.
 - A implementação inclui pesquisa em fontes públicas, leitura de páginas, cálculos, uso de memória e criação de arquivos disponibilizados para download.
 - Há uma etapa de revisão da resposta. Se a revisão reprovar, o agente pode replanejar as etapas uma vez; a revisão também depende do modelo e pode falhar.
-- O agente **não executa código arbitrário nem comandos de terminal** nesta versão.
+- O agente **não executa comandos de terminal**. Código escrito pelo modelo só é executado no modo de autoprogramação (desligado por padrão), depois que você aprova o diff.
 - A criação de arquivos significa produzir arquivos para o usuário baixar. Não significa que o agente possa editar livremente os arquivos do projeto ou os arquivos do computador.
 
 ### Pesquisa e fontes
@@ -36,16 +36,26 @@ As consultas têm limites e tempo máximo de espera definidos no código. A impl
 O ciclo de evolução implementado pode coletar métricas, observar falhas, pesquisar o foco definido e pedir ao modelo propostas de melhoria.
 
 - Propostas classificadas como estratégias podem ser aprovadas e registradas como memória procedural.
-- Propostas de alteração de código podem ser produzidas como sugestões, mas **não são aplicadas automaticamente nesta versão**.
+- Propostas de código **nunca são aplicadas sozinhas**. Com a autoprogramação ligada, aprovar o ciclo cria uma tarefa de código, que precisa de uma segunda aprovação.
 - A aprovação de uma proposta estratégica não equivale a alterar o código-fonte do KWISATZ.
 
-## Autoaperfeiçoamento técnico — visão do projeto
+## Autoprogramação (desligada por padrão)
 
-O objetivo de longo prazo é que o KWISATZ consiga identificar limitações, pesquisar soluções, desenvolver ou modificar ferramentas e componentes, executar testes, comparar resultados e acompanhar sua própria evolução.
+Funciona só rodando pelo **código-fonte** (não pelo `.exe`), com `KWISATZ_SELFDEV=1` no `.env`.
 
-Essa capacidade está prevista nos requisitos e na arquitetura, mas ainda precisa ser desenvolvida e integrada. Não confunda o ciclo atual de propostas de melhoria com um sistema completo de autoprogramação.
+1. Em Tarefas, escolha **Programar a si mesmo** e descreva a mudança, citando o arquivo se souber (ex.: `em app/research.py, ...`).
+2. O modelo propõe um diff. Nada é executado ainda.
+3. Leia o diff e aprove. Os testes rodam numa cópia; se algum falhar, nada muda.
+4. Se passar, o original vai para `.kwisatz-backups/` e a mudança é gravada. Reinicie o KWISATZ.
+5. Para desfazer: botão **Reverter código** ou `python -m app.selfdev rollback <id>`.
 
-A implementação futura deverá preservar controles técnicos, incluindo isolamento de execução, testes antes de promover alterações, versionamento, backups, histórico e rollback. Operações de maior impacto devem respeitar permissões e exigir aprovação humana quando aplicável. O agente não deve poder remover suas próprias proteções, ampliar privilégios por conta própria ou expor credenciais.
+Limites:
+
+- A cópia de teste **não é um sandbox**. Aprovar um diff é executar esse código no seu PC, com acesso aos seus arquivos.
+- Quem tiver o seu token pode aprovar. Não ligue isso com o KWISATZ exposto na rede.
+- Autenticação, ferramentas de rede, chaves, configuração, o próprio módulo e os testes existentes não podem ser editados pelo modelo. Outros arquivos (como `app/main.py`) podem, por isso leia o diff.
+- Os testes não cobrem o JavaScript da interface.
+- Modelos pequenos (locais) erram muito nessa tarefa; um modelo maior tende a ir melhor.
 
 ## Modelos e configuração
 
@@ -123,7 +133,7 @@ A hospedagem depende dos limites e das condições atuais de cada provedor. A ar
 - O sistema depende do modelo configurado, das APIs externas e da conectividade.
 - Pesquisa pública é feita nas fontes e endpoints implementados; não representa acesso universal à internet.
 - A busca semântica depende de embeddings configurados.
-- O agente não executa código ou comandos arbitrários e não modifica autonomamente o próprio código-fonte.
+- O agente não executa comandos arbitrários e não modifica o próprio código sem aprovação humana.
 - A integração de pesquisa do GitHub não equivale a uma integração de escrita: commits e alterações no repositório não fazem parte das capacidades implementadas do agente nesta versão.
 - A segurança da implantação depende da configuração de rede, dos tokens e do ambiente. Não exponha serviços locais sem adicionar HTTPS, autenticação adequada e controles de acesso.
 

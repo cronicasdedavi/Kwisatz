@@ -11,6 +11,7 @@ import httpx
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app import selfdev
 from app.adapters.llm import ModelAdapterError, get_model_adapter
 from app.agent import Interrupted, run_agent, run_evolve
 from app.config import get_settings
@@ -180,6 +181,22 @@ async def execute_task(db: Session, task: Task) -> None:
             task.error = None
             task.updated_at = utcnow()
             verified = False
+        elif task.type == "codigo":
+            state = task.result_json or {}
+            if not state.get("approved"):
+                await selfdev.propose(db, task, get_model_adapter(complex_task=True))
+                task.status = "waiting_approval"
+            else:  # o usuário já leu o diff: testar e aplicar, sem novas tentativas automáticas
+                try:
+                    selfdev.check_enabled()
+                    report = selfdev.apply_change(state, task.id)
+                    task.status, task.error, verified = "completed", None, True
+                    task.result_json = {**state, "backup": task.id, "summary":
+                                        f"Aplicado. {report} Reinicie o KWISATZ para valer.\n\n{state['diff']}"}
+                except selfdev.SelfDevError as exc:
+                    task.status, task.error = "failed", str(exc)
+                task.finished_at = utcnow()
+            task.updated_at = utcnow()
         else:
             raise ValueError(f"Tipo de tarefa não suportado: {task.type}")
 

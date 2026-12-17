@@ -40,7 +40,7 @@ class ChatExchangeOut(BaseModel):
 
 
 class TaskCreate(BaseModel):
-    type: Literal["research_topic", "agent", "evolve"] = "research_topic"
+    type: Literal["research_topic", "agent", "evolve", "codigo"] = "research_topic"
     title: str = Field(min_length=1, max_length=240)
     payload: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, max_length=128)

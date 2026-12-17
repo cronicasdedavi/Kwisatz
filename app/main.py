@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse
@@ -10,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import selfdev
 from app.adapters.llm import ModelAdapterError, get_model_adapter, is_cooling
 from app.agent import approve_proposals, log_failed_models, model_stats, today
 from app.auth import require_auth, verify_token
@@ -335,11 +337,46 @@ def approve_task(task_id: str, db: Session = Depends(get_db)) -> Task:
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
     if task.status != "waiting_approval":
         raise HTTPException(status_code=409, detail="Não há nada aguardando aprovação.")
-    adopted = approve_proposals(db, task)
-    task.status = "completed"
-    task.finished_at = utcnow()
-    db.add(ExecutionLog(task_id=task.id, action="evolution_approved", status="completed", verified=True,
-                        details_json={"strategies_adopted": adopted}))
+    if task.type == "codigo":  # o worker testa numa cópia antes de gravar
+        task.result_json = {**task.result_json, "approved": True}
+        task.status, task.attempts, task.error = "queued", 0, None
+        task.updated_at = utcnow()
+        db.add(ExecutionLog(task_id=task.id, action="code_approved", status="queued", verified=True))
+    else:
+        adopted = approve_proposals(db, task)
+        queued = 0
+        if os.getenv("KWISATZ_SELFDEV") == "1":  # proposta de código vira tarefa, que terá a própria aprovação
+            for p in task.result_json.get("proposals", []):
+                if p["kind"] == "codigo":
+                    db.add(Task(type="codigo", title=f"Código: {p['title']}"[:240],
+                                payload_json={"goal": f"{p['title']}. {p['change']}"}))
+                    queued += 1
+        task.status = "completed"
+        task.finished_at = utcnow()
+        db.add(ExecutionLog(task_id=task.id, action="evolution_approved", status="completed", verified=True,
+                            details_json={"strategies_adopted": adopted, "code_tasks": queued}))
+    db.commit()
+    db.refresh(task)
+    return task
+
+
+@app.post("/api/v1/tasks/{task_id}/rollback", response_model=TaskOut, dependencies=[Depends(require_auth)])
+def rollback_task(task_id: str, db: Session = Depends(get_db)) -> Task:
+    task = db.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    state = task.result_json or {}
+    if task.type != "codigo" or not state.get("backup"):
+        raise HTTPException(status_code=409, detail="Essa tarefa não tem mudança aplicada.")
+    try:
+        selfdev.check_enabled()
+        files = selfdev.rollback(state["backup"])
+    except selfdev.SelfDevError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    task.result_json = {**state, "backup": None,
+                        "summary": f"Revertido: {', '.join(files)}. Reinicie o KWISATZ."}
+    task.updated_at = utcnow()
+    db.add(ExecutionLog(task_id=task.id, action="code_rollback", status="completed", verified=True))
     db.commit()
     db.refresh(task)
     return task

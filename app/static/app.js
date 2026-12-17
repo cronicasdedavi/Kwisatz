@@ -95,7 +95,8 @@ async function loadTasks() {
         <div class="actions">
           ${canPause ? `<button class="secondary" onclick="taskAction('${t.id}','pause')">Pausar</button>` : ""}
           ${canResume ? `<button onclick="taskAction('${t.id}','resume')">Retomar</button>` : ""}
-          ${canApprove ? `<button onclick="taskAction('${t.id}','approve')">Aprovar estratégias</button>` : ""}
+          ${canApprove ? `<button onclick="taskAction('${t.id}','approve')">${t.type === "codigo" ? "Aprovar, testar e aplicar" : "Aprovar estratégias"}</button>` : ""}
+          ${t.result_json?.backup ? `<button class="secondary" onclick="taskAction('${t.id}','rollback')">Reverter código</button>` : ""}
           ${canCancel ? `<button class="danger" onclick="taskAction('${t.id}','cancel')">Cancelar</button>` : ""}
         </div>
       </div>`;
@@ -349,7 +350,7 @@ document.getElementById("task-form").addEventListener("submit", async (e) => {
       method: "POST",
       body: JSON.stringify({
         type: kind,
-        title: `${{ agent: "Agente", evolve: "Evolução", research_topic: "Pesquisar" }[kind]}: ${topic || "desempenho"}`.slice(0, 240),
+        title: `${{ agent: "Agente", evolve: "Evolução", codigo: "Código", research_topic: "Pesquisar" }[kind]}: ${topic || "desempenho"}`.slice(0, 240),
         payload: { topic, goal: topic },
       }),
     });
