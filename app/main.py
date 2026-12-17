@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapters.llm import ModelAdapterError, get_model_adapter, is_cooling
-from app.agent import approve_proposals, log_failed_models, model_stats
+from app.agent import approve_proposals, log_failed_models, model_stats, today
 from app.auth import require_auth, verify_token
 from app.config import get_settings
 from app.db import SessionLocal, get_db
@@ -181,7 +181,7 @@ async def send_message(
     system_prompt = (
         "Você é o KWISATZ, um agente de IA pessoal de longo prazo. "
         "Responda de forma clara, honesta e objetiva. "
-        "Nunca invente fatos, execuções ou fontes."
+        f"Nunca invente fatos, execuções ou fontes. {today()}"
     )
     if strategies := approved_strategies(db):
         system_prompt = f"{system_prompt}\n\nEstratégias aprovadas pelo usuário:\n{strategies}"

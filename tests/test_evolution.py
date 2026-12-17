@@ -15,3 +15,11 @@ def test_plural_matches_singular():
     from app.memory import _tokenize
 
     assert _tokenize("provas de matemática") & _tokenize("minha prova") == {"prova"}
+
+
+def test_english_wikipedia_links_point_to_english():
+    from app.research import _sources
+
+    parse = next(s[3] for s in _sources("x") if s[0] == "wikipedia_en")
+    pages = {"query": {"pages": {"1": {"title": "A", "pageid": 7}}}}
+    assert parse(pages)[0][1] == "https://en.wikipedia.org/?curid=7"

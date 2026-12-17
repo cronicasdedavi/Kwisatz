@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from functools import partial
 from html import unescape
 
 import httpx
@@ -16,10 +17,10 @@ def _clean(text: str | None) -> str:
     return " ".join(unescape(re.sub(r"<[^>]+>", " ", text or "")).split())[:900]
 
 
-def _wikipedia(data: dict) -> list[tuple[str, str, str]]:
+def _wikipedia(data: dict, lang: str = "pt") -> list[tuple[str, str, str]]:
     pages = data.get("query", {}).get("pages", {}).values()
     return [
-        (p["title"], f"https://pt.wikipedia.org/?curid={p['pageid']}", p.get("extract", ""))
+        (p["title"], f"https://{lang}.wikipedia.org/?curid={p['pageid']}", p.get("extract", ""))
         for p in sorted(pages, key=lambda p: p.get("index", 0))
     ]
 
@@ -40,10 +41,11 @@ def _searxng(data: dict) -> list[tuple[str, str, str]]:
 
 
 def _sources(query: str) -> list[tuple[str, str, dict, object]]:
+    wiki = {"action": "query", "generator": "search", "gsrsearch": query, "gsrlimit": 3, "prop": "extracts",
+            "exintro": 1, "explaintext": 1, "exlimit": 3, "format": "json"}
     sources = [
-        ("wikipedia", "https://pt.wikipedia.org/w/api.php",
-         {"action": "query", "generator": "search", "gsrsearch": query, "gsrlimit": 3, "prop": "extracts",
-          "exintro": 1, "explaintext": 1, "exlimit": 3, "format": "json"}, _wikipedia),
+        ("wikipedia", "https://pt.wikipedia.org/w/api.php", wiki, _wikipedia),
+        ("wikipedia_en", "https://en.wikipedia.org/w/api.php", wiki, partial(_wikipedia, lang="en")),
         ("hackernews", "https://hn.algolia.com/api/v1/search",
          {"query": query, "tags": "story", "hitsPerPage": 3}, _hackernews),
         ("github", "https://api.github.com/search/repositories", {"q": query, "per_page": 3}, _github),

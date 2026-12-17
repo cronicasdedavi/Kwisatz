@@ -252,7 +252,7 @@ def test_research_survives_a_failing_source(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: real(transport=httpx.MockTransport(handler)))
     results, failed = asyncio.run(search("memória"))
     assert failed == ["github"]
-    assert [(r["source"], r["snippet"]) for r in results] == [("wikipedia", "a")]
+    assert [(r["source"], r["snippet"]) for r in results] == [("wikipedia", "a"), ("wikipedia_en", "a")]
 
 
 def test_pause_while_model_answers_evolution_is_respected(setup, client, auth_headers):
