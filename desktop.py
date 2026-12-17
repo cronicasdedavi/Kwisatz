@@ -75,6 +75,8 @@ def main() -> None:
             print("AVISO: Ollama não respondeu. Instale em https://ollama.com e deixe-o aberto.")
         elif model not in models and f"{model}:latest" not in models:
             print(f"AVISO: modelo ausente. Rode:  ollama pull {model}")
+        else:
+            start.warm_up(model)
 
     # importados só aqui: o banco é configurado pelas variáveis definidas acima
     import uvicorn

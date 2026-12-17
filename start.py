@@ -12,7 +12,7 @@ import urllib.request
 import venv
 import webbrowser
 from pathlib import Path
-from threading import Timer
+from threading import Thread, Timer
 
 ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -29,6 +29,19 @@ def ollama_models() -> list[str] | None:
     except (OSError, ValueError, KeyError):
         return None
     return [n for n in names if "embed" not in n]
+
+
+def warm_up(model: str) -> None:
+    """Carrega o modelo na memória em segundo plano: a primeira pergunta não paga essa espera."""
+    body = json.dumps({"model": model, "keep_alive": "30m"}).encode()
+
+    def load() -> None:
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"{OLLAMA}/api/generate", data=body), timeout=300).close()
+        except OSError:
+            pass  # sem Ollama o aviso já saiu; o chat mostra o erro
+
+    Thread(target=load, daemon=True).start()
 
 
 def env_text(token: str, model: str) -> str:
@@ -93,6 +106,8 @@ def main() -> None:
             print("\nAVISO: Ollama não respondeu. Instale em https://ollama.com e deixe-o aberto.")
         elif model not in models and f"{model}:latest" not in models:
             print(f"\nAVISO: modelo ausente. Rode:  ollama pull {model}")
+        else:
+            warm_up(model)
 
     celular = "--celular" in sys.argv
     host = bind_host(celular, config.get("KWISATZ_AUTH_TOKEN", ""))
