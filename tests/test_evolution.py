@@ -23,3 +23,9 @@ def test_english_wikipedia_links_point_to_english():
     parse = next(s[3] for s in _sources("x") if s[0] == "wikipedia_en")
     pages = {"query": {"pages": {"1": {"title": "A", "pageid": 7}}}}
     assert parse(pages)[0][1] == "https://en.wikipedia.org/?curid=7"
+
+
+def test_task_list_is_bounded(client, auth_headers):
+    for i in range(3):
+        client.post("/api/v1/tasks", headers=auth_headers, json={"type": "agent", "title": str(i), "payload": {}})
+    assert len(client.get("/api/v1/tasks?limit=2", headers=auth_headers).json()) == 2

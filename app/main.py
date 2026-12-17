@@ -250,8 +250,10 @@ async def send_message(
 
 
 @app.get("/api/v1/tasks", response_model=list[TaskOut], dependencies=[Depends(require_auth)])
-def list_tasks(db: Session = Depends(get_db)) -> list[Task]:
-    return list(db.scalars(select(Task).order_by(Task.created_at.desc())).all())
+def list_tasks(limit: int = 100, db: Session = Depends(get_db)) -> list[Task]:
+    # cada tarefa carrega os arquivos que criou: sem limite a lista cresce sem parar
+    safe_limit = max(1, min(limit, 500))
+    return list(db.scalars(select(Task).order_by(Task.created_at.desc()).limit(safe_limit)).all())
 
 
 @app.post(
