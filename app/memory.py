@@ -33,7 +33,9 @@ def _fold(text: str) -> str:
 
 
 def _tokenize(text: str) -> set[str]:
-    return set(_WORD_RE.findall(_fold(text))) - _STOPWORDS
+    # shortcut: só tira o "s" final (prova/provas); trocar por stemmer se plurais em -ões fizerem falta
+    words = set(_WORD_RE.findall(_fold(text))) - _STOPWORDS
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words}
 
 
 def save_memory(
