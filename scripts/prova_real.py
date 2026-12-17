@@ -34,6 +34,16 @@ reply = answer["assistant_message"]["content"]
 print("CHAT:", reply[:300])
 assert "python" in reply.lower(), "o modelo não usou a memória"
 
+# tempo de resposta: quando aparece o primeiro texto e quando termina
+for attempt in (1, 2):
+    started, first = time.time(), None
+    with api.stream("POST", f"/conversations/{other}/stream", json={"content": "Quanto é 2 + 2?"}) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            assert '"error"' not in line, line
+            first = first or time.time() - started
+    print(f"TEMPO pergunta {attempt}: primeiro texto em {first:.1f}s, completa em {time.time() - started:.1f}s")
+
 CALC = {"goal": "Calcule 1234 * 5678 e depois crie o arquivo conta.txt com o resultado"}
 for kind, payload in (("agent", {"goal": "Explique o que é fotossíntese"}), ("agent", CALC), ("evolve", {})):
     started = time.time()
