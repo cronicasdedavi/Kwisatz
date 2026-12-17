@@ -193,8 +193,8 @@ async def send_message(
         *[{"role": m.role, "content": m.content} for m in history],
     ]
 
-    adapter = get_model_adapter()
     try:
+        adapter = get_model_adapter()  # LLM_PROVIDER errado vira 502 com motivo, não 500
         llm_resp = await adapter.chat(prompt_messages, model=body.model)
     except ModelAdapterError as exc:
         log_failed_models(db, exc.failed_models, conversation_id=conversation_id)

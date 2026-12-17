@@ -192,4 +192,7 @@ def get_model_adapter(settings: Settings | None = None, complex_task: bool = Fal
     extras = sorted(cfg.extra_providers, key=lambda p: _TIERS[p[0]])
     free_cloud = [(adapter(u, k, m), m) for n, u, k, m in extras if complex_task and _TIERS[n] == 1]
     rest = [(adapter(u, k, m), m) for n, u, k, m in extras if not (complex_task and _TIERS[n] == 1)]
-    return ModelRouter(free_cloud + routes + rest)
+    ordered = free_cloud + routes + rest
+    if not cfg.llm_api_key and extras:  # rota principal sem chave só falharia e sujaria as métricas
+        ordered = [r for r in ordered if r[0] is not primary]
+    return ModelRouter(ordered)
