@@ -22,9 +22,18 @@ def restore_backup(db: Session, input_path: Path) -> dict:
     with gzip.open(input_path, "rt", encoding="utf-8") as fh:
         payload = json.load(fh)
 
+    # confere o arquivo ANTES de apagar: um arquivo errado não pode zerar o banco
+    sections = ["conversations", "messages", "tasks", "execution_logs"]
+    version = payload.get("schema_version") if isinstance(payload, dict) else None
+    if version != "0001_initial":  # o primeiro formato não tinha memórias
+        sections.append("memories")
+    if not version or not all(isinstance(payload.get(s), list) for s in sections):
+        raise ValueError("Isto não é um backup do KWISATZ; nada foi apagado.")
+
     # Clear in reverse dependency order before restoring snapshot
     db.execute(delete(ExecutionLog))
-    db.execute(delete(Memory))
+    if "memories" in sections:
+        db.execute(delete(Memory))
     db.execute(delete(Message))
     db.execute(delete(Task))
     db.execute(delete(Conversation))

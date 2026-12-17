@@ -7,6 +7,7 @@ import os
 import re
 from functools import partial
 from html import unescape
+from itertools import zip_longest
 
 import httpx
 
@@ -73,5 +74,7 @@ async def search(query: str) -> tuple[list[dict], list[str]]:
 
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         answers = await asyncio.gather(*(one(client, *source) for source in _sources(query)))
-    results = [item for _, items in answers if items for item in items]
+    # um de cada fonte por vez: o agente corta o texto, e a primeira fonte expulsava as outras
+    rounds = zip_longest(*(items for _, items in answers if items))
+    results = [item for turn in rounds for item in turn if item]
     return results, [name for name, items in answers if items is None]

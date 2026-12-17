@@ -11,7 +11,7 @@ from app.config import get_settings
 
 def verify_token(candidate: str | None) -> bool:
     expected = get_settings().auth_token
-    if not expected or not candidate:
+    if not expected or not candidate or expected.startswith("troque-"):  # o de exemplo é público
         return False
     return secrets.compare_digest(candidate.strip(), expected.strip())
 
@@ -40,7 +40,8 @@ def require_auth(
         _failures[client] = [*recent, time.monotonic()]
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token inválido ou ausente.",
+            detail="Troque o KWISATZ_AUTH_TOKEN de exemplo no .env."
+            if get_settings().auth_token.startswith("troque-") else "Token inválido ou ausente.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return token or ""
