@@ -17,8 +17,37 @@ from threading import Thread, Timer
 ROOT = Path(__file__).resolve().parent
 VENV_PYTHON = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 OLLAMA = "http://localhost:11434"
-DEFAULT_MODEL = "qwen2.5:7b"
 PORT = int(os.getenv("PORT", "8000"))
+
+
+def ram_gb() -> float | None:
+    """Memória total do PC em GB, ou None se o sistema não disser."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong)] + [
+                    (f"f{i}", ctypes.c_ulonglong) for i in range(6)]
+
+            status = Status(ctypes.sizeof(Status))
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+            return status.total / 2**30
+        if sys.platform == "darwin":
+            return int(subprocess.check_output(["sysctl", "-n", "hw.memsize"])) / 2**30
+        with open("/proc/meminfo") as fh:
+            return int(fh.readline().split()[1]) / 2**20
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def default_model(ram: float | None) -> str:
+    """Maior modelo que cabe com folga; sem saber a memória, o do meio."""
+    if ram is not None and ram < 6:
+        return "qwen2.5:1.5b"
+    if ram is None or ram < 10:
+        return "qwen2.5:3b"
+    return "qwen2.5:7b"
 
 
 def ollama_models() -> list[str] | None:
@@ -93,7 +122,7 @@ def main() -> None:
     env = ROOT / ".env"
     models = ollama_models()
     if not env.exists():
-        env.write_text(env_text(secrets.token_urlsafe(12), (models or [DEFAULT_MODEL])[0]), encoding="utf-8")
+        env.write_text(env_text(secrets.token_urlsafe(12), (models or [default_model(ram_gb())])[0]), encoding="utf-8")
     config = dict(
         line.split("=", 1)
         for line in env.read_text(encoding="utf-8-sig").splitlines()

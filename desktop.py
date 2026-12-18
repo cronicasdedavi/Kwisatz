@@ -32,7 +32,7 @@ def prepare(home: Path) -> str:
             phone = input("Usar também no celular (mesmo Wi-Fi)? [s/N] ").strip().lower() == "s"
         except EOFError:
             phone = False
-        text = start.env_text(secrets.token_urlsafe(12), (models or [start.DEFAULT_MODEL])[0])
+        text = start.env_text(secrets.token_urlsafe(12), (models or [start.default_model(start.ram_gb())])[0])
         env.write_text(f"{text}KWISATZ_CELULAR={int(phone)}\n", encoding="utf-8")
     load_dotenv(env, override=True, encoding="utf-8-sig")
     os.environ["DATABASE_URL"] = f"sqlite:///{(home / 'kwisatz.db').as_posix()}"

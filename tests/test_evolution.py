@@ -73,3 +73,11 @@ def test_long_wikipedia_text_does_not_push_other_sources_out(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_k: real(transport=httpx.MockTransport(handler)))
     results, _ = asyncio.run(search("x"))
     assert [r["source"] for r in results[:4]] == ["wikipedia", "wikipedia_en", "hackernews", "github"]
+
+
+@pytest.mark.parametrize("ram,model", [(3, "qwen2.5:1.5b"), (8, "qwen2.5:3b"), (16, "qwen2.5:7b"), (None, "qwen2.5:3b")])
+def test_default_model_fits_the_computer(ram, model):
+    import start
+
+    assert start.default_model(ram) == model
+    assert start.ram_gb() is None or start.ram_gb() > 0

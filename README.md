@@ -62,7 +62,7 @@ Limites:
 Com modelo local, o tempo depende quase todo do seu PC.
 
 1. **Deixe o modelo carregado.** Por padrão o Ollama o descarrega após 5 minutos parado, e a próxima pergunta espera o carregamento. Crie a variável de ambiente `OLLAMA_KEEP_ALIVE=30m` no Windows e reinicie o Ollama.
-2. **Use um modelo menor.** Rode `ollama pull qwen2.5:3b` e troque `LLM_MODEL` no `.env`. Ele responde mais rápido e erra mais que o 7b.
+2. **Use um modelo menor.** Na primeira abertura o KWISATZ já escolhe pelo tamanho da sua memória (menos de 6 GB: 1.5b; menos de 10 GB: 3b; senão 7b), mas só se nenhum modelo estiver instalado. Rode `ollama pull qwen2.5:3b` e troque `LLM_MODEL` no `.env`. Ele responde mais rápido e erra mais que o 7b.
 3. **Confira o tempo** na aba de logs (`Duração`).
 4. Tarefas e ciclos de evolução em andamento usam o mesmo modelo: o chat pode esperar por eles.
 
