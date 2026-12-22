@@ -19,7 +19,7 @@ from app.adapters.llm import ModelAdapter, ModelAdapterError
 from app.memory import approved_strategies, format_memories_for_prompt, recall, save_memory
 from app.models import ExecutionLog, Task, utcnow
 from app.research import search
-from app.tools import calculate, read_page
+from app.tools import calculate, calculations, read_page
 
 TOOLS = {
     "pesquisar": "busca na internet (entrada: termos)",
@@ -182,7 +182,7 @@ async def _run_step(db: Session, task: Task, adapter: ModelAdapter, step: dict, 
         match = _FILE_RE.search(step["input"]) or _FILE_RE.search(state["goal"])
         name, what = match.group(1) if match else "resultado.md", step["input"]
         content = await ask(db, task, adapter, f"Escreva o conteúdo do arquivo '{name}'. Devolva só o conteúdo.",
-                            f"Objetivo: {state['goal']}\nPedido: {what}\n<dados>\n{_context(state['done'])}\n</dados>")
+                            f"Objetivo: {state['goal']}\nPedido: {what}{_sums_note(state['goal'])}\n<dados>\n{_context(state['done'])}\n</dados>")
         state.setdefault("files", {})[name] = content[:100_000]
         return f"Arquivo {name} criado ({len(content)} caracteres)."
     return await ask(db, task, adapter, "Raciocine passo a passo sobre o pedido usando os dados.",
@@ -214,6 +214,11 @@ async def _verify(db: Session, task: Task, adapter: ModelAdapter, goal: str, ans
     if not isinstance(data.get("ok"), bool):
         return False, "O modelo revisor não devolveu um veredito legível."
     return data["ok"], str(data.get("motivo", ""))[:500]
+
+
+def _sums_note(goal: str) -> str:
+    facts = "; ".join(f"{e} = {r}" for e, r in calculations(goal))
+    return f"\nCalculado pelo sistema (use estes valores): {facts}" if facts else ""
 
 
 async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[bool, str]:
@@ -258,8 +263,14 @@ async def run_agent(db: Session, task: Task, adapter: ModelAdapter) -> tuple[boo
     system = f"Responda ao objetivo com base nos dados. Cite as URLs usadas e diga o que não foi confirmado.{rules}"
 
     async def answer_and_verify(correction: str = "") -> tuple[str, bool, str]:
-        prompt = f"Objetivo: {goal}\n<dados>\n{_context(state['done'])}\n</dados>{correction}"
+        prompt = f"Objetivo: {goal}{_sums_note(goal)}\n<dados>\n{_context(state['done'])}\n</dados>{correction}"
         answer = await ask(db, task, adapter, system, prompt)
+        # conta se confere sem modelo: o revisor já aprovou resultado errado
+        digits = " ".join([answer, *state.get("files", {}).values()])
+        digits = re.sub(r"(?<=\d)[.\s](?=\d{3}(?!\d))", "", digits)  # 7.006.652 -> 7006652
+        digits = re.sub(r"(?<=\d)\.(?=\d)", ",", digits)
+        if missing := [f"{e} = {r}" for e, r in calculations(goal) if r not in digits]:
+            return answer, False, f"Resultado errado ou ausente. O certo é: {'; '.join(missing)}"
         return answer, *(await _verify(db, task, adapter, goal, answer, state["done"]))
 
     await execute_pending()

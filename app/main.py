@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
@@ -28,6 +29,7 @@ from app.memory import (
     save_memory,
 )
 from app.models import Conversation, ExecutionLog, Memory, Message, Task, utcnow
+from app.tools import calculations
 from app.schemas import (
     ChatExchangeOut,
     ConversationCreate,
@@ -173,6 +175,13 @@ def _store_question(db: Session, conversation_id: str, content: str):
                                 details_json={"memory_id": mem.id})
             return user_msg, reply, []
 
+    # pergunta que é só uma conta: responde na hora, sem modelo
+    asked = re.sub(r"^\s*(quanto\s+(é|e)|calcule)\s+|\s*[?=.]*\s*$", "", content, flags=re.IGNORECASE)
+    if (sums := calculations(asked)) and sums[0][0] == asked:
+        reply = _save_reply(db, conversation_id, f"{asked} = {sums[0][1]}", "kwisatz-calculadora",
+                            action="calculate", duration_ms=0, attempts=1)
+        return user_msg, reply, []
+
     history = db.scalars(
         select(Message)
         .where(Message.conversation_id == conversation_id)
@@ -208,6 +217,9 @@ async def _prepare_chat(db: Session, conversation_id: str, content: str):
         system_prompt = f"{system_prompt}\n\nEstratégias aprovadas pelo usuário:\n{strategies}"
     prompt = [{"role": "system", "content": system_prompt},
               *[{"role": m.role, "content": m.content} for m in kept]]
+    if sums := calculations(content):
+        facts = "; ".join(f"{e} = {r}" for e, r in sums)
+        prompt[-1]["content"] += f"\n\n(Calculado pelo sistema, use estes valores: {facts})"
     if block := format_memories_for_prompt(memories):
         # no fim, não no sistema: o modelo local reaproveita o começo que não mudou
         prompt[-1]["content"] = f"{block}\n\nMensagem do usuário:\n{prompt[-1]['content']}"

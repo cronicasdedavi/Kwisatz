@@ -7,6 +7,7 @@ import asyncio
 import ipaddress
 import math
 import operator
+import re
 import socket
 from html.parser import HTMLParser
 from urllib.parse import urljoin
@@ -49,6 +50,22 @@ def calculate(expression: str) -> str:
         return f"{value:.12g}" if isinstance(value, float) else "Erro na conta: resultado não é real."
     except (SyntaxError, ValueError, TypeError, ArithmeticError, RecursionError) as exc:
         return f"Erro na conta: {exc}"
+
+
+# só o que é claramente conta: "-" e "/" exigem espaços (datas e intervalos ficam de fora)
+_NUM = r"\d+(?:,\d+)?"
+_SUM_RE = re.compile(rf"(?<![\w.,(/^%-]){_NUM}(?:(?:\s*[*×÷+^]\s*|\s+[-/x]\s+){_NUM})+(?![\w(%)/^-]|[.,]\d)")
+
+
+def calculations(text: str) -> list[tuple[str, str]]:
+    """Contas escritas no texto, já resolvidas. Modelo pequeno erra aritmética; isto não."""
+    found = []
+    for expression in _SUM_RE.findall(text)[:5]:
+        normal = expression.replace(",", ".").replace("×", "*").replace("x", "*").replace("÷", "/")
+        result = calculate(normal)
+        if not result.startswith("Erro") and "e" not in result:  # além de 12 dígitos perderia exatidão
+            found.append((expression, result.replace(".", ",")))
+    return found
 
 
 async def _public_ips(host: str) -> list[str]:
