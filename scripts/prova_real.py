@@ -37,7 +37,7 @@ assert "python" in reply.lower(), "o modelo não usou a memória"
 # tempo de resposta: quando aparece o primeiro texto e quando termina
 for attempt in (1, 2):
     started, first = time.time(), None
-    with api.stream("POST", f"/conversations/{other}/stream", json={"content": "Quanto é 2 + 2?"}) as resp:
+    with api.stream("POST", f"/conversations/{other}/stream", json={"content": "Diga olá em uma frase."}) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
             assert '"error"' not in line, line
