@@ -269,10 +269,11 @@ def requeue_orphaned_tasks(db: Session) -> None:
     """Devolve à fila tarefas 'running' cujo worker parou de dar sinal."""
     # quem já esgotou as tentativas não volta: pode ser a causa da queda
     running = and_(Task.status == "running", Task.updated_at < utcnow() - timedelta(seconds=STALE_SECONDS))
-    db.execute(update(Task).where(running, Task.attempts >= Task.max_attempts)
+    db.execute(update(Task).execution_options(synchronize_session=False).where(running, Task.attempts >= Task.max_attempts)
                .values(status="failed", error="Interrompida repetidas vezes."))
-    db.execute(update(Task).where(running).values(status="queued"))
+    db.execute(update(Task).execution_options(synchronize_session=False).where(running).values(status="queued"))
     db.commit()
+    db.expire_all()  # quem já tinha a tarefa carregada relê o estado novo
 
 
 def schedule_evolution(db: Session, hours: float) -> bool:
