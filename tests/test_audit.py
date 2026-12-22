@@ -6,6 +6,7 @@ import asyncio
 import socket
 
 import httpx
+import pytest
 from sqlalchemy import inspect, select, text
 
 from app import agent, auth, selfdev, tools
@@ -110,6 +111,8 @@ def test_cancel_during_execution_is_not_overwritten(isolated_db, monkeypatch):
 
 def test_sqlite_uses_wal_and_has_indexes(isolated_db):
     with isolated_db() as db:
+        if db.bind.dialect.name != "sqlite":
+            pytest.skip("WAL é só do SQLite")
         assert db.execute(text("PRAGMA journal_mode")).scalar() == "wal"
         indexes = {i["name"] for t in ("tasks", "messages", "memories") for i in inspect(db.bind).get_indexes(t)}
     assert {"ix_tasks_created_at", "ix_tasks_updated_at", "ix_messages_conversation_created",

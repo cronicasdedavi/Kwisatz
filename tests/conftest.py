@@ -8,6 +8,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 import app.db as db_module
@@ -19,6 +20,13 @@ import app.worker as worker_module
 def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_file = tmp_path / "test_kwisatz.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
+    if server := os.getenv("KWISATZ_TEST_DATABASE_URL"):  # PostgreSQL: banco vazio a cada teste
+        admin = create_engine(server, isolation_level="AUTOCOMMIT")
+        with admin.connect() as conn:
+            conn.execute(text("DROP DATABASE IF EXISTS kwisatz_test WITH (FORCE)"))
+            conn.execute(text("CREATE DATABASE kwisatz_test"))
+        admin.dispose()
+        db_url = server.rsplit("/", 1)[0] + "/kwisatz_test"
 
     monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("KWISATZ_AUTH_TOKEN", "test-secret-token")
