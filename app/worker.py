@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from app import selfdev
@@ -19,6 +19,8 @@ from app.db import SessionLocal
 from app.models import ExecutionLog, Task, utcnow
 
 RETRY_DELAY_SECONDS = 30
+HEARTBEAT_SECONDS = 20
+STALE_SECONDS = 90  # sem sinal por esse tempo, o dono da tarefa morreu
 logger = logging.getLogger("kwisatz.worker")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -264,10 +266,9 @@ async def execute_task(db: Session, task: Task) -> None:
 
 
 def requeue_orphaned_tasks(db: Session) -> None:
-    """Devolve à fila tarefas presas em 'running' por um encerramento do worker."""
-    # shortcut: supõe um único worker; com vários, trocar por heartbeat.
+    """Devolve à fila tarefas 'running' cujo worker parou de dar sinal."""
     # quem já esgotou as tentativas não volta: pode ser a causa da queda
-    running = Task.status == "running"
+    running = and_(Task.status == "running", Task.updated_at < utcnow() - timedelta(seconds=STALE_SECONDS))
     db.execute(update(Task).where(running, Task.attempts >= Task.max_attempts)
                .values(status="failed", error="Interrompida repetidas vezes."))
     db.execute(update(Task).where(running).values(status="queued"))
@@ -290,23 +291,37 @@ def schedule_evolution(db: Session, hours: float) -> bool:
     return True
 
 
+async def _heartbeat(task_id: str) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            with SessionLocal() as db:
+                _still_running(db, task_id)  # renova updated_at
+                db.commit()
+        except Exception:
+            logger.exception("Falha no heartbeat da tarefa %s", task_id)
+
+
 async def run_once(db: Session) -> bool:
     task = claim_next_task(db)
     if not task:
         return False
     logger.info("Executando tarefa %s (%s)", task.id, task.title)
-    await execute_task(db, task)
+    beat = asyncio.create_task(_heartbeat(task.id))
+    try:
+        await execute_task(db, task)
+    finally:
+        beat.cancel()
     return True
 
 
 async def worker_loop() -> None:
     poll = get_settings().worker_poll_interval
     logger.info("KWISATZ worker iniciado (intervalo=%.1fs)", poll)
-    with SessionLocal() as db:
-        requeue_orphaned_tasks(db)
     while True:
         try:
             with SessionLocal() as db:
+                requeue_orphaned_tasks(db)
                 schedule_evolution(db, get_settings().evolve_hours)
                 did_work = await run_once(db)
         except Exception:  # ex.: banco ocupado; o worker não pode morrer em silêncio

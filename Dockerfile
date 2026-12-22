@@ -14,4 +14,6 @@ COPY app ./app
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*"]
+# Atrás de um proxy (Render etc.), defina FORWARDED_ALLOW_IPS com o IP dele; o uvicorn lê essa variável.
+
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]

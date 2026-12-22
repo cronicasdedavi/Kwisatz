@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import asyncio
 import httpx
 import pytest
@@ -48,7 +50,12 @@ def test_service_worker_served_at_root(client):
 def test_orphaned_running_task_is_requeued(client, auth_headers, isolated_db):
     task = client.post("/api/v1/tasks", json={"title": "x"}, headers=auth_headers).json()
     with isolated_db() as db:
-        assert worker_module.claim_next_task(db)
+        claimed = worker_module.claim_next_task(db)
+        worker_module.requeue_orphaned_tasks(db)  # acabou de dar sinal: é de um worker vivo
+        db.refresh(claimed)
+        assert claimed.status == "running"
+        claimed.updated_at = worker_module.utcnow() - timedelta(seconds=worker_module.STALE_SECONDS + 1)
+        db.commit()
         worker_module.requeue_orphaned_tasks(db)
     assert client.get(f"/api/v1/tasks/{task['id']}", headers=auth_headers).json()["status"] == "queued"
 

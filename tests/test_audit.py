@@ -217,3 +217,24 @@ def test_url_check_compares_hosts_exactly_and_tolerates_formatting(monkeypatch):
     for good in ("https://python.org", "https://a.org/Café", "http://0.0.0.0:8000", "«https://python.org/downloads»",
                  "| https://python.org/downloads|"):
         assert check(good), good
+
+
+def test_heartbeat_keeps_long_task_from_being_requeued(isolated_db, monkeypatch):
+    monkeypatch.setattr(worker_module, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(worker_module, "STALE_SECONDS", 0.3)
+
+    async def slow_agent(db, task, adapter):
+        await asyncio.sleep(0.6)
+        with isolated_db() as other:  # um segundo worker ligando agora
+            worker_module.requeue_orphaned_tasks(other)
+            assert other.get(Task, task.id).status == "running"
+        return True, ""
+
+    monkeypatch.setattr(worker_module, "run_agent", slow_agent)
+    with isolated_db() as db:
+        db.add(Task(type="agent", title="x", payload_json={}))
+        db.commit()
+        asyncio.run(worker_module.run_once(db))
+    with isolated_db() as db:
+        task = db.scalar(select(Task))
+        assert task.status == "completed", task.error
