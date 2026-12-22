@@ -108,6 +108,15 @@ class ExecutionLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class PaidCall(Base):
+    """Chamadas pagas por dia: no banco, vale para API e worker e sobrevive a reinícios."""
+
+    __tablename__ = "paid_calls"
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+
+
 MEMORY_KINDS = ("operational", "episodic", "semantic", "procedural")
 
 

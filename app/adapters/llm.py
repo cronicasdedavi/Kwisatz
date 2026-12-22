@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import os
@@ -12,8 +13,12 @@ from datetime import date
 from typing import Protocol
 from urllib.parse import urlsplit
 import httpx
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app import db
 from app.config import Settings, get_settings
+from app.models import PaidCall
 
 
 @dataclass(frozen=True)
@@ -44,21 +49,32 @@ def is_cooling(base_url: str, model: str) -> bool:
 
 
 _PAID_HOSTS = ("api.openai.com", "api.anthropic.com")
-_paid_calls: list = [None, 0]  # [dia, chamadas]
 
 
-def _count_paid_call(host: str) -> None:
+def _count_paid_call(url: str) -> None:
     """Teto diário nos provedores pagos, para um laço ou tarefa em excesso não virar conta."""
-    # shortcut: contador por processo (API e worker contam separado) e zera ao reiniciar;
-    # persistir no banco e somar tokens se o uso pago virar rotina.
+    host = urlsplit(url).hostname
     if host not in _PAID_HOSTS:
         return
     limit = int(os.getenv("KWISATZ_PAID_DAILY_LIMIT") or 100)
-    if _paid_calls[0] != date.today():
-        _paid_calls[:] = [date.today(), 0]
-    if _paid_calls[1] >= limit:
+    today = date.today().isoformat()
+    # shortcut: conta chamadas, não dinheiro; somar tokens se o uso pago virar rotina
+    bump = (update(PaidCall).where(PaidCall.day == today, PaidCall.calls < limit)
+            .values(calls=PaidCall.calls + 1))
+    try:
+        with db.SessionLocal() as session:
+            if not session.get(PaidCall, today):
+                try:
+                    session.add(PaidCall(day=today, calls=0))
+                    session.commit()
+                except IntegrityError:  # o outro processo criou o dia primeiro
+                    session.rollback()
+            counted = session.execute(bump).rowcount
+            session.commit()
+    except SQLAlchemyError as exc:  # sem conseguir contar, não gasta
+        raise ModelAdapterError(f"Contador de chamadas pagas indisponível ({type(exc).__name__}).") from exc
+    if not counted:
         raise ModelAdapterError(f"Limite diário de {limit} chamadas pagas atingido (KWISATZ_PAID_DAILY_LIMIT).")
-    _paid_calls[1] += 1
 
 
 def _is_local_host(host: str) -> bool:
@@ -94,7 +110,6 @@ class OpenAICompatibleAdapter:
         if parts.scheme != "https" and not _is_local_host(parts.hostname or ""):
             raise ModelAdapterError("Endpoint remoto sem HTTPS recusado: a chave viajaria em texto puro.")
 
-        _count_paid_call(parts.hostname or "")
         chosen_model = model or self._default_model
         url = f"{self._base_url}/chat/completions"
         headers = {
@@ -114,6 +129,7 @@ class OpenAICompatibleAdapter:
     async def stream(self, messages: list[dict[str, str]], model: str | None = None) -> AsyncIterator[str]:
         """Devolve o texto aos pedaços, assim que o modelo escreve (SSE do formato OpenAI)."""
         chosen_model, url, headers, payload = self._request(messages, model)
+        await asyncio.to_thread(_count_paid_call, url)
         got = False
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
@@ -139,6 +155,7 @@ class OpenAICompatibleAdapter:
 
     async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> LLMResponse:
         chosen_model, url, headers, payload = self._request(messages, model)
+        await asyncio.to_thread(_count_paid_call, url)
         started = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:

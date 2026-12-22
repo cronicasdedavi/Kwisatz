@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -85,27 +86,31 @@ async def recall(db: Session, query: str, limit: int = 5) -> list[Memory]:
     """Recuperação híbrida: palavras + significado. Sem embeddings, fica só nas palavras."""
     cfg = get_settings()
     if not cfg.embed_model:
-        return retrieve_relevant_memories(db, query, limit)
-    memories = db.scalars(select(Memory).order_by(Memory.updated_at.desc()).limit(2000)).all()
+        return await asyncio.to_thread(retrieve_relevant_memories, db, query, limit)
+    memories = await asyncio.to_thread(
+        lambda: db.scalars(select(Memory).order_by(Memory.updated_at.desc()).limit(2000)).all())
     missing = [m for m in memories if (m.embedding_json or {}).get("m") != cfg.embed_model][:EMBED_BATCH]
     try:
         vectors = await embed(cfg.embed_base_url, cfg.embed_api_key, cfg.embed_model,
                               [query[:4000], *(m.content[:4000] for m in missing)])
     except ModelAdapterError as exc:
         logger.warning("%s; usando só palavras-chave.", exc)
-        return retrieve_relevant_memories(db, query, limit)
-    for mem, vector in zip(missing, vectors[1:]):
-        # mantém updated_at: gerar o vetor não é uma edição
-        db.execute(update(Memory).where(Memory.id == mem.id).values(
-            embedding_json={"m": cfg.embed_model, "v": vector}, updated_at=Memory.updated_at))
-        mem.embedding_json = {"m": cfg.embed_model, "v": vector}
-    db.commit()
-    similarity = {
-        m.id: _cosine(vectors[0], m.embedding_json["v"])
-        for m in memories
-        if (m.embedding_json or {}).get("m") == cfg.embed_model
-    }
-    return retrieve_relevant_memories(db, query, limit, similarity)
+        return await asyncio.to_thread(retrieve_relevant_memories, db, query, limit)
+    def store_and_rank() -> list[Memory]:
+        for mem, vector in zip(missing, vectors[1:]):
+            # mantém updated_at: gerar o vetor não é uma edição
+            db.execute(update(Memory).where(Memory.id == mem.id).values(
+                embedding_json={"m": cfg.embed_model, "v": vector}, updated_at=Memory.updated_at))
+            mem.embedding_json = {"m": cfg.embed_model, "v": vector}
+        db.commit()
+        similarity = {
+            m.id: _cosine(vectors[0], m.embedding_json["v"])
+            for m in memories
+            if (m.embedding_json or {}).get("m") == cfg.embed_model
+        }
+        return retrieve_relevant_memories(db, query, limit, similarity)
+
+    return await asyncio.to_thread(store_and_rank)
 
 
 def approved_strategies(db: Session, limit: int = 5) -> str:

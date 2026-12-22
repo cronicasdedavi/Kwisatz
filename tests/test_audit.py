@@ -11,7 +11,7 @@ from sqlalchemy import inspect, select, text
 from app import agent, auth, selfdev, tools
 from app import worker as worker_module
 from app.adapters import llm
-from app.models import ExecutionLog, Task
+from app.models import ExecutionLog, PaidCall, Task
 
 
 def _fake_dns(monkeypatch, *answers):
@@ -149,8 +149,7 @@ def test_invented_url_fails_verification_without_calling_reviewer(monkeypatch):
     assert not ok and "https://falsa.org/y" in reason
 
 
-def test_paid_provider_has_a_daily_limit(monkeypatch):
-    monkeypatch.setattr(llm, "_paid_calls", [None, 0])
+def test_paid_provider_has_a_daily_limit(isolated_db, monkeypatch):
     monkeypatch.setenv("KWISATZ_PAID_DAILY_LIMIT", "1")
     adapter = llm.OpenAICompatibleAdapter("https://api.openai.com/v1", "k", "m", 1)
 
@@ -165,6 +164,8 @@ def test_paid_provider_has_a_daily_limit(monkeypatch):
         assert "Limite diário" in str(exc)
     else:
         raise AssertionError("a segunda chamada paga passou")
+    with isolated_db() as db:  # no banco: um reinício não zera
+        assert db.scalar(select(PaidCall.calls)) == 1
 
 
 def test_model_stats_report_cost(isolated_db):
@@ -238,3 +239,27 @@ def test_heartbeat_keeps_long_task_from_being_requeued(isolated_db, monkeypatch)
     with isolated_db() as db:
         task = db.scalar(select(Task))
         assert task.status == "completed", task.error
+
+
+def test_chat_route_keeps_database_off_the_event_loop(client, auth_headers, isolated_db, monkeypatch):
+    from sqlalchemy import event
+
+    async def handle(self, request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "oi"}}]}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    conv = client.post("/api/v1/conversations", json={}, headers=auth_headers).json()["id"]
+    on_loop: list[str] = []
+
+    def spy(conn, cursor, statement, *args):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        on_loop.append(statement[:60])
+
+    event.listen(isolated_db.kw["bind"], "before_cursor_execute", spy)
+    for content in ("olá", "/lembrar gosto de café"):
+        resp = client.post(f"/api/v1/conversations/{conv}/messages", json={"content": content}, headers=auth_headers)
+        assert resp.status_code == 200, resp.text
+    assert on_loop == []

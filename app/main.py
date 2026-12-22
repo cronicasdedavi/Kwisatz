@@ -148,8 +148,8 @@ def _record_failure(db: Session, conversation_id: str, user_id: str, model: str 
     db.commit()
 
 
-async def _prepare_chat(db: Session, conversation_id: str, content: str):
-    """Grava a pergunta. Devolve (pergunta, resposta pronta, prompt, nº de memórias)."""
+def _store_question(db: Session, conversation_id: str, content: str):
+    """Grava a pergunta. Devolve (pergunta, resposta pronta, histórico que cabe)."""
     conv = db.get(Conversation, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversa não encontrada.")
@@ -171,7 +171,7 @@ async def _prepare_chat(db: Session, conversation_id: str, content: str):
             reply = _save_reply(db, conversation_id, f"Memória salva (id={mem.id[:8]}): {mem.content}",
                                 "kwisatz-memory", action="memory_save", duration_ms=0, attempts=1,
                                 details_json={"memory_id": mem.id})
-            return user_msg, reply, [], 0
+            return user_msg, reply, []
 
     history = db.scalars(
         select(Message)
@@ -187,6 +187,15 @@ async def _prepare_chat(db: Session, conversation_id: str, content: str):
             break
         kept.append(message)
     kept.reverse()
+    return user_msg, None, kept
+
+
+async def _prepare_chat(db: Session, conversation_id: str, content: str):
+    """Devolve (pergunta, resposta pronta, prompt, nº de memórias)."""
+    # o banco é síncrono: em thread, um disco lento ou um lock não param as outras requisições
+    user_msg, ready, kept = await asyncio.to_thread(_store_question, db, conversation_id, content)
+    if ready:
+        return user_msg, ready, [], 0
     # a pergunta anterior entra na busca: "e quanto ele custa?" sozinho não diz o assunto
     asked = [m.content for m in kept if m.role == "user"][-2:]
     memories = await recall(db, "\n".join(asked), limit=5)
@@ -195,7 +204,7 @@ async def _prepare_chat(db: Session, conversation_id: str, content: str):
         "Responda de forma clara, honesta e objetiva; a pergunta simples, em poucas frases. "
         f"Nunca invente fatos, execuções ou fontes. {today()}"
     )
-    if strategies := approved_strategies(db):
+    if strategies := await asyncio.to_thread(approved_strategies, db):
         system_prompt = f"{system_prompt}\n\nEstratégias aprovadas pelo usuário:\n{strategies}"
     prompt = [{"role": "system", "content": system_prompt},
               *[{"role": m.role, "content": m.content} for m in kept]]
@@ -227,12 +236,12 @@ async def send_message(
         adapter = get_model_adapter()  # LLM_PROVIDER errado vira 502 com motivo, não 500
         llm_resp = await adapter.chat(prompt, model=body.model)
     except ModelAdapterError as exc:
-        _record_failure(db, conversation_id, user_msg.id, body.model, exc)
+        await asyncio.to_thread(_record_failure, db, conversation_id, user_msg.id, body.model, exc)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    log_failed_models(db, llm_resp.failed_models, conversation_id=conversation_id)
-    reply = _save_reply(
-        db, conversation_id, llm_resp.content, llm_resp.model, action="chat_completion",
+    await asyncio.to_thread(log_failed_models, db, llm_resp.failed_models, conversation_id=conversation_id)
+    reply = await asyncio.to_thread(
+        _save_reply, db, conversation_id, llm_resp.content, llm_resp.model, action="chat_completion",
         duration_ms=llm_resp.duration_ms, cost_usd=llm_resp.cost_usd, attempts=llm_resp.attempts,
         details_json={"usage": llm_resp.usage, "fallback_used": llm_resp.fallback_used, "memories_used": used},
     )
@@ -269,6 +278,7 @@ async def stream_message(conversation_id: str, body: MessageCreate, db: Session 
                 error = exc
                 yield line(error=str(exc))
             finally:  # vale também se o navegador fechar no meio
+                # síncrono de propósito: um await aqui seria cancelado junto e perderia a resposta
                 if parts:
                     log_failed_models(own, info.get("failed_models", ()), conversation_id=conversation_id)
                     _save_reply(own, conversation_id, "".join(parts), info.get("model"), action="chat_completion",
