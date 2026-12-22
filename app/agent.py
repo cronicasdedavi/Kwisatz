@@ -10,6 +10,7 @@ import json
 import re
 from collections import Counter
 from datetime import datetime
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -102,8 +103,10 @@ def model_stats(db: Session, limit: int = 500) -> dict[str, dict]:
     )
     stats: dict[str, dict] = {}
     for row in rows:
-        item = stats.setdefault(row.model, {"calls": 0, "failures": 0, "total_ms": 0})
+        item = stats.setdefault(row.model, {"calls": 0, "failures": 0, "total_ms": 0, "cost_usd": None})
         item["calls"] += 1
+        if row.cost_usd is not None:  # None = o provedor não informou custo (não é o mesmo que grátis)
+            item["cost_usd"] = (item["cost_usd"] or 0) + row.cost_usd
         if row.status == "failed":
             item["failures"] += 1
         else:
@@ -135,8 +138,23 @@ def _next_url(goal: str, wanted: str, state: dict) -> str | None:
     return next((u for u in allowed if u not in state.get("read", [])), None)
 
 
+_URL_RE = re.compile(r"https?://[^\s<>\"'`)\]}|«»“”]+")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "example.com", "www.example.com", "example.org"}
+
+
+def _urls(text: str) -> set[str]:
+    return {unquote(u).rstrip(".,;:!?*/") for u in _URL_RE.findall(text)}
+
+
+def _fence(text: str) -> str:
+    """Um dado não pode fechar o próprio bloco <dados> e passar a parecer instrução."""
+    return re.sub(r"</?\s*dados\s*>", "[dados]", text, flags=re.IGNORECASE)
+
+
 def _context(done: list[dict]) -> str:
-    return "\n\n".join(f"[{d['tool']}: {d['input']}]\n{d['output'][:3000]}" for d in done)[-6000:]
+    # o espaço é dividido entre os passos: cortar só o fim descartava as primeiras pesquisas
+    share = min(3000, 6000 // max(len(done), 1))
+    return _fence("\n\n".join(f"[{d['tool']}: {d['input'][:200]}]\n{d['output'][:share]}" for d in done))
 
 
 async def _run_step(db: Session, task: Task, adapter: ModelAdapter, step: dict, state: dict) -> str:
@@ -172,11 +190,25 @@ async def _run_step(db: Session, task: Task, adapter: ModelAdapter, step: dict, 
 
 
 async def _verify(db: Session, task: Task, adapter: ModelAdapter, goal: str, answer: str, done: list[dict]) -> tuple[bool, str]:
+    # checagem sem custo antes do modelo: URL que não está no objetivo nem nos dados foi inventada
+    seen = _urls(goal).union(*(_urls(f"{d['input']}\n{d['output']}") for d in done))
+    hosts = {urlsplit(u).netloc for u in seen}
+
+    def unsupported(url: str) -> bool:
+        parts = urlsplit(url)
+        if parts.hostname in _LOCAL_HOSTS:
+            return False
+        root = not parts.path and not parts.query  # a página inicial de um site que está nos dados
+        return not (root and parts.netloc in hosts)
+
+    invented = sorted(u for u in _urls(answer) - seen if unsupported(u))
+    if invented:
+        return False, f"A resposta cita URL que não veio da pesquisa: {', '.join(invented[:3])}"
     reply = await ask(
         db, task, adapter,
         'Você é um revisor rigoroso. A resposta cumpre o objetivo e se apoia nos dados? '
         'Responda só JSON: {"ok": true|false, "motivo": "..."}',
-        f"Objetivo: {goal}\n<dados>\n{_context(done)}\n</dados>\nResposta:\n<dados>\n{answer[:4000]}\n</dados>",
+        f"Objetivo: {goal}\n<dados>\n{_context(done)}\n</dados>\nResposta:\n<dados>\n{_fence(answer[:4000])}\n</dados>",
     )
     data = parse_json(reply)
     if not isinstance(data.get("ok"), bool):
@@ -331,6 +363,6 @@ def approve_proposals(db: Session, task: Task) -> int:
     for p in (task.result_json or {}).get("proposals", []):
         if p["kind"] == "estrategia":
             save_memory(db, f"Estratégia aprovada: {p['change']}", kind="procedural",
-                        tags=["estrategia"], importance=0.9)
+                        tags=["estrategia"], importance=0.9, commit=False)  # quem aprova confirma
             adopted += 1
     return adopted

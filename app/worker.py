@@ -40,11 +40,16 @@ def claim_next_task(db: Session) -> Task | None:
     if not task:
         return None
 
-    task.status = "running"
-    task.attempts += 1
-    task.started_at = task.started_at or utcnow()
-    task.updated_at = utcnow()
+    # troca condicional: o SQLite não tem SKIP LOCKED, e dois workers leriam a mesma tarefa
+    claimed = db.execute(
+        update(Task).where(Task.id == task.id, Task.status == "queued")
+        .values(status="running", attempts=Task.attempts + 1,
+                started_at=task.started_at or utcnow(), updated_at=utcnow()),
+        execution_options={"synchronize_session": False},
+    ).rowcount
     db.commit()
+    if not claimed:
+        return None
     db.refresh(task)
     return task
 
@@ -93,6 +98,14 @@ def _is_interrupted(db: Session, task_id: str) -> str | None:
     if fresh and fresh.status in ("paused", "cancelled"):
         return fresh.status
     return None
+
+
+def _still_running(db: Session, task_id: str) -> bool:
+    """Trava a linha (ou o banco, no SQLite) até o commit, só se a tarefa ainda está em execução."""
+    return bool(db.execute(
+        update(Task).where(Task.id == task_id, Task.status == "running").values(updated_at=utcnow()),
+        execution_options={"synchronize_session": False},
+    ).rowcount)
 
 
 async def execute_task(db: Session, task: Task) -> None:
@@ -189,7 +202,8 @@ async def execute_task(db: Session, task: Task) -> None:
             else:  # o usuário já leu o diff: testar e aplicar, sem novas tentativas automáticas
                 try:
                     selfdev.check_enabled()
-                    report = selfdev.apply_change(state, task.id)
+                    # em outra thread: os testes levam minutos e travariam o loop
+                    report = await asyncio.to_thread(selfdev.apply_change, state, task.id)
                     task.status, task.error, verified = "completed", None, True
                     task.result_json = {**state, "backup": task.id, "summary":
                                         f"Aplicado. {report} Reinicie o KWISATZ para valer.\n\n{state['diff']}"}
@@ -199,6 +213,12 @@ async def execute_task(db: Session, task: Task) -> None:
             task.updated_at = utcnow()
         else:
             raise ValueError(f"Tipo de tarefa não suportado: {task.type}")
+
+        # pausa/cancelamento que chegou no fim vale (código já aplicado continua "completed")
+        applied = task.type == "codigo" and (task.result_json or {}).get("backup")
+        if not _still_running(db, task.id) and not applied:
+            db.rollback()
+            return
 
         duration_ms = int((time.perf_counter() - started) * 1000)
         db.add(
@@ -219,7 +239,8 @@ async def execute_task(db: Session, task: Task) -> None:
         logger.info("Task %s interrompida pelo usuário.", task.id)
     except Exception as exc:
         db.rollback()  # se o erro veio do banco, a sessão precisa disso para registrar a falha
-        if _is_interrupted(db, task.id):  # não desfazer pausa/cancelamento
+        if not _still_running(db, task.id):  # não desfazer pausa/cancelamento
+            db.rollback()
             return
         duration_ms = int((time.perf_counter() - started) * 1000)
         task.error = str(exc)

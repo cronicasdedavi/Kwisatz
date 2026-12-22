@@ -9,7 +9,7 @@ import math
 import operator
 import socket
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 
@@ -51,16 +51,19 @@ def calculate(expression: str) -> str:
         return f"Erro na conta: {exc}"
 
 
-async def _is_public(url: str) -> bool:
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
+async def _public_ips(host: str) -> list[str]:
+    """IPs do host, só se TODOS forem públicos; senão, lista vazia."""
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(parts.hostname, None, type=socket.SOCK_STREAM)
-        ips = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in infos]
-        return all(ip.is_global and ip not in _NAT64 for ip in ips)
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        ips = list(dict.fromkeys(i[4][0] for i in infos))
+        for raw in ips:
+            ip = ipaddress.ip_address(raw.split("%")[0])
+            ip = getattr(ip, "ipv4_mapped", None) or ip
+            if not ip.is_global or ip.is_multicast or ip in _NAT64:
+                return []
+        return ips
     except (OSError, ValueError):
-        return False
+        return []
 
 
 class _Text(HTMLParser):
@@ -91,32 +94,57 @@ def _visible_text(html: str) -> str:
     return " ".join(" ".join(parser.parts).split())[:3000]
 
 
+async def _fetch(target: httpx.URL, host: str, ip: str) -> tuple[str | None, str]:
+    """Um pedido ao IP já validado (sem nova consulta DNS). Devolve (redirecionamento, texto).
+
+    Host e SNI continuam com o nome original, então o certificado é conferido contra ele.
+    trust_env=False: um proxy do sistema resolveria o nome de novo por conta própria.
+    """
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False, trust_env=False) as client:
+        async with client.stream("GET", target.copy_with(host=ip),
+                                 headers={**_HEADERS, "Host": target.netloc.decode("ascii")},
+                                 extensions={"sni_hostname": host}) as resp:
+            if resp.is_redirect:
+                return resp.headers.get("location", ""), ""
+            resp.raise_for_status()
+            kind = resp.headers.get("content-type", "")
+            if not any(t in kind for t in ("text/", "json", "xml")):
+                return None, f"Conteúdo não é texto ({kind})."
+            body = b""
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) >= MAX_PAGE_BYTES:
+                    break
+            text = body[:MAX_PAGE_BYTES].decode(resp.encoding or "utf-8", "replace")
+            if "html" in kind:
+                text = _visible_text(text)
+            return None, f"<{target}>\n{text[:3000]}"
+
+
+async def _follow(url: str) -> str:
+    for _ in range(4):
+        target = httpx.URL(url)
+        host = target.raw_host.decode("ascii")
+        ips = await _public_ips(host) if target.scheme in ("http", "https") and host else []
+        if not ips:
+            return "Endereço recusado: só páginas públicas."
+        for ip in ips:
+            try:
+                location, text = await _fetch(target, host, ip)
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if ip == ips[-1]:  # ex.: IPv6 sem rota; só desiste depois do último
+                    raise
+        if location is None:
+            return text
+        url = urljoin(str(target), location)
+    return "Redirecionamentos demais."
+
+
 async def read_page(url: str) -> str:
     """Texto de uma página pública. Cada redirecionamento é validado de novo (contra SSRF)."""
-    # shortcut: o DNS é resolvido de novo na conexão (DNS rebinding); fixar o IP se o agente
-    # passar a ler URLs que não vieram do usuário nem da busca.
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
-            for _ in range(4):
-                if not await _is_public(url):
-                    return "Endereço recusado: só páginas públicas."
-                async with client.stream("GET", url, headers=_HEADERS) as resp:
-                    if resp.is_redirect:
-                        url = urljoin(url, resp.headers.get("location", ""))
-                        continue
-                    resp.raise_for_status()
-                    kind = resp.headers.get("content-type", "")
-                    if not any(t in kind for t in ("text/", "json", "xml")):
-                        return f"Conteúdo não é texto ({kind})."
-                    body = b""
-                    async for chunk in resp.aiter_bytes():
-                        body += chunk
-                        if len(body) >= MAX_PAGE_BYTES:
-                            break
-                    text = body[:MAX_PAGE_BYTES].decode(resp.encoding or "utf-8", "replace")
-                    if "html" in kind:
-                        text = _visible_text(text)
-                    return f"<{url}>\n{text[:3000]}"
-            return "Redirecionamentos demais."
-    except (httpx.HTTPError, LookupError) as exc:
-        return f"Não foi possível ler a página: {exc}"
+        # prazo total: o timeout do httpx é por leitura, e um servidor lento seguraria o worker
+        return await asyncio.wait_for(_follow(url), timeout=40)
+    except (httpx.HTTPError, httpx.InvalidURL, LookupError, UnicodeError, ValueError, TimeoutError) as exc:
+        return f"Não foi possível ler a página: {type(exc).__name__}: {exc}"

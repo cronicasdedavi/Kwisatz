@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Protocol
 from urllib.parse import urlsplit
 import httpx
@@ -39,6 +41,24 @@ _last_failure: dict[tuple[str, str], float] = {}
 
 def is_cooling(base_url: str, model: str) -> bool:
     return time.monotonic() - _last_failure.get((base_url, model), -COOLDOWN_SECONDS) < COOLDOWN_SECONDS
+
+
+_PAID_HOSTS = ("api.openai.com", "api.anthropic.com")
+_paid_calls: list = [None, 0]  # [dia, chamadas]
+
+
+def _count_paid_call(host: str) -> None:
+    """Teto diário nos provedores pagos, para um laço ou tarefa em excesso não virar conta."""
+    # shortcut: contador por processo (API e worker contam separado) e zera ao reiniciar;
+    # persistir no banco e somar tokens se o uso pago virar rotina.
+    if host not in _PAID_HOSTS:
+        return
+    limit = int(os.getenv("KWISATZ_PAID_DAILY_LIMIT") or 100)
+    if _paid_calls[0] != date.today():
+        _paid_calls[:] = [date.today(), 0]
+    if _paid_calls[1] >= limit:
+        raise ModelAdapterError(f"Limite diário de {limit} chamadas pagas atingido (KWISATZ_PAID_DAILY_LIMIT).")
+    _paid_calls[1] += 1
 
 
 def _is_local_host(host: str) -> bool:
@@ -74,6 +94,7 @@ class OpenAICompatibleAdapter:
         if parts.scheme != "https" and not _is_local_host(parts.hostname or ""):
             raise ModelAdapterError("Endpoint remoto sem HTTPS recusado: a chave viajaria em texto puro.")
 
+        _count_paid_call(parts.hostname or "")
         chosen_model = model or self._default_model
         url = f"{self._base_url}/chat/completions"
         headers = {

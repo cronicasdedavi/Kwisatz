@@ -10,7 +10,8 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import selfdev
@@ -49,12 +50,21 @@ HISTORY_CHARS = 8000
 app = FastAPI(title="KWISATZ Core", version="0.1.0")
 
 
+# o token fica no localStorage: mesmo com um script injetado, nada sai para outro servidor.
+# 'unsafe-inline' porque a interface usa onclick no HTML gerado.
+_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+_CSP += "; connect-src 'self'"
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path not in ("/docs", "/redoc"):  # essas carregam scripts de CDN
+        response.headers["Content-Security-Policy"] = _CSP
     return response
 
 
@@ -119,6 +129,7 @@ def _save_reply(db: Session, conversation_id: str, content: str, model: str, **l
     db.add(message)
     if conv := db.get(Conversation, conversation_id):
         conv.updated_at = utcnow()
+    log["details_json"] = {**(log.get("details_json") or {}), "check": "non_empty"}  # sem revisão de conteúdo
     db.add(ExecutionLog(conversation_id=conversation_id, model=model, status="completed",
                         verified=bool(content.strip()), **log))
     db.commit()
@@ -298,7 +309,13 @@ def create_task(body: TaskCreate, db: Session = Depends(get_db)) -> Task:
         idempotency_key=body.idempotency_key,
     )
     db.add(task)
-    db.flush()  # gera task.id antes de o log referenciá-lo
+    try:
+        db.flush()  # gera task.id antes de o log referenciá-lo
+    except IntegrityError:  # duas requisições com a mesma chave ao mesmo tempo
+        db.rollback()
+        if existing := db.scalar(select(Task).where(Task.idempotency_key == body.idempotency_key)):
+            return existing
+        raise
     db.add(
         ExecutionLog(
             task_id=task.id,
@@ -360,6 +377,10 @@ def approve_task(task_id: str, db: Session = Depends(get_db)) -> Task:
     if not task:
         raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
     if task.status != "waiting_approval":
+        raise HTTPException(status_code=409, detail="Não há nada aguardando aprovação.")
+    # só um clique vence: dois pedidos juntos criariam estratégias e tarefas em dobro
+    if not db.execute(update(Task).where(Task.id == task_id, Task.status == "waiting_approval")
+                      .values(status="running"), execution_options={"synchronize_session": False}).rowcount:
         raise HTTPException(status_code=409, detail="Não há nada aguardando aprovação.")
     if task.type == "codigo":  # o worker testa numa cópia antes de gravar
         task.result_json = {**task.result_json, "approved": True}
@@ -503,6 +524,13 @@ def export_all_data(db: Session = Depends(get_db)) -> dict:
     }
 
 
+def _event_marker() -> str:
+    with SessionLocal() as db:  # só as colunas do marcador: result_json pode ter arquivos grandes
+        task = db.execute(select(Task.id, Task.updated_at).order_by(Task.updated_at.desc()).limit(1)).first()
+        log = db.scalar(select(ExecutionLog.id).order_by(ExecutionLog.created_at.desc()).limit(1))
+    return f"{task[0] if task else ''}:{task[1] if task else ''}|{log or ''}"
+
+
 @app.websocket("/ws/v1/events")
 async def events_ws(websocket: WebSocket) -> None:
     # o token vem na primeira mensagem: na URL ele apareceria nos logs de acesso
@@ -517,15 +545,16 @@ async def events_ws(websocket: WebSocket) -> None:
     last_marker: str | None = None
     try:
         while True:
-            with SessionLocal() as db:
-                latest_task = db.scalar(select(Task).order_by(Task.updated_at.desc()).limit(1))
-                latest_log = db.scalar(select(ExecutionLog).order_by(ExecutionLog.created_at.desc()).limit(1))
-                marker = f"{latest_task.id if latest_task else ''}:{latest_task.updated_at if latest_task else ''}|{latest_log.id if latest_log else ''}"
-                if marker != last_marker:
-                    last_marker = marker
-                    await websocket.send_json({"event": "refresh", "marker": marker})
-            await asyncio.sleep(2.0)
-    except WebSocketDisconnect:
+            marker = await asyncio.to_thread(_event_marker)  # banco fora do loop de eventos
+            if marker != last_marker:
+                last_marker = marker
+                await websocket.send_json({"event": "refresh", "marker": marker})
+            # esperar recebendo (e não dormindo) percebe o navegador que fechou
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=2.0)
+            except asyncio.TimeoutError:
+                pass
+    except (WebSocketDisconnect, KeyError):  # KeyError: quadro binário
         return
 
 

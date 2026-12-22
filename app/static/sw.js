@@ -1,4 +1,4 @@
-const CACHE_NAME = "kwisatz-pwa-v1";
+const CACHE_NAME = "kwisatz-pwa-v2";
 const ASSETS = [
   "/",
   "/static/styles.css",
@@ -28,6 +28,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request)
+      .then((response) => {
+        // atualiza a cópia offline: sem isso ela ficava na versão do dia da instalação
+        if (response.ok && ASSETS.includes(new URL(event.request.url).pathname)) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

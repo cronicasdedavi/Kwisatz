@@ -7,7 +7,7 @@ import math
 import re
 import unicodedata
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.adapters.llm import ModelAdapterError, embed
 from app.config import get_settings
@@ -45,6 +45,7 @@ def save_memory(
     tags: list[str] | None = None,
     source_conversation_id: str | None = None,
     importance: float = 0.5,
+    commit: bool = True,
 ) -> Memory:
     safe_kind = kind if kind in MEMORY_KINDS else "episodic"
     clamped_importance = max(0.0, min(1.0, float(importance)))
@@ -52,12 +53,14 @@ def save_memory(
     content = content.strip()
 
     same = " ".join(_fold(content).split())
-    for old in db.scalars(select(Memory).where(Memory.kind == safe_kind)):
-        if " ".join(_fold(old.content).split()) == same:  # repetida: atualiza em vez de duplicar
+    # só id e texto: carregar cada memória inteira (com vetor) a cada gravação pesa
+    for old_id, text in db.execute(select(Memory.id, Memory.content).where(Memory.kind == safe_kind)):
+        if " ".join(_fold(text).split()) == same:  # repetida: atualiza em vez de duplicar
+            old = db.get(Memory, old_id)
             old.importance = max(old.importance, clamped_importance)
             old.tags_json = sorted(set(old.tags_json or []) | set(clean_tags))
             old.updated_at = utcnow()
-            db.commit()
+            db.commit() if commit else db.flush()
             return old
 
     mem = Memory(
@@ -68,7 +71,7 @@ def save_memory(
         importance=clamped_importance,
     )
     db.add(mem)
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(mem)
     return mem
 
@@ -117,7 +120,8 @@ def retrieve_relevant_memories(
     """Rank by keyword overlap (rare words weigh more), meaning, importance and recency."""
     # shortcut: busca em memória do processo; trocar por pgvector se passar de ~2000 itens.
     similarity = similarity or {}
-    candidates = list(db.scalars(select(Memory).order_by(Memory.updated_at.desc()).limit(2000)).all())
+    candidates = list(db.scalars(
+        select(Memory).options(defer(Memory.embedding_json)).order_by(Memory.updated_at.desc()).limit(2000)))
     if not candidates:
         return []
 

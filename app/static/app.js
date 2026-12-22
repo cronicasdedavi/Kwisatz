@@ -25,7 +25,8 @@ async function api(path, options = {}) {
 function escapeHtml(text) {
   const div = document.createElement("div");
   div.textContent = text ?? "";
-  return div.innerHTML;
+  // innerHTML não escapa aspas, e o texto também vai dentro de atributos
+  return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 async function loadConversations() {
@@ -54,7 +55,7 @@ async function loadMessages() {
   box.innerHTML = msgs
     .map(
       (m) => `
-      <div class="msg ${m.role}">
+      <div class="msg ${escapeHtml(m.role)}">
         <div>${escapeHtml(m.content)}</div>
         <div class="meta">${escapeHtml(m.role)}${m.model ? " · " + escapeHtml(m.model) : ""}</div>
       </div>`
@@ -120,7 +121,7 @@ async function loadModels() {
     (p) => `${p.name}: ${p.model}${p.cooling ? " (falhou há pouco)" : ""}`
   );
   for (const [model, s] of Object.entries(data.stats)) {
-    lines.push(`${model} — ${s.calls} chamadas, ${s.failures} falhas, média ${s.avg_ms ?? "-"} ms`);
+    lines.push(`${model} — ${s.calls} chamadas, ${s.failures} falhas, média ${s.avg_ms ?? "-"} ms, custo ${s.cost_usd == null ? "não informado" : "US$ " + s.cost_usd.toFixed(4)}`);
   }
   document.getElementById("models-list").innerHTML = lines.map((l) => `<div>${escapeHtml(l)}</div>`).join("");
 }

@@ -53,7 +53,8 @@ def _hash(text: str | None) -> str | None:
 
 
 def _target(root: Path, name: str) -> Path:
-    if not _ALLOWED.fullmatch(name) or name in PROTECTED:
+    # no Windows e no macOS, app/Tools.py é o mesmo arquivo que app/tools.py
+    if not _ALLOWED.fullmatch(name) or name.lower() in PROTECTED:
         raise SelfDevError(f"Arquivo não permitido: {name}")
     path = root / name
     if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():

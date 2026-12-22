@@ -116,7 +116,7 @@ def test_page_parsing_is_linear_and_nat64_is_blocked():
     tools._visible_text("<script>" * 60_000)
     assert time.perf_counter() - started < 3
     assert tools._visible_text("<p>a &amp; b</p><style>x</style>") == "a & b"
-    assert asyncio.run(tools._is_public("http://[64:ff9b::7f00:1]/")) is False
+    assert asyncio.run(tools._public_ips("64:ff9b::7f00:1")) == []
 
 
 def test_resume_restores_attempts_and_unknown_task_type_is_rejected(client, auth_headers, isolated_db):
